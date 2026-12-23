@@ -263,7 +263,12 @@ private struct ForecastPeriodCard: View {
 
                     Spacer(minLength: 8)
 
-                    ConditionIcon(condition: condition, isDaytime: isDaytime, size: 44)
+                    ConditionIcon(
+                        condition: condition,
+                        isDaytime: isDaytime,
+                        size: 44,
+                        precipitationChance: precipitationChance
+                    )
                 }
 
                 Divider()
@@ -279,9 +284,9 @@ private struct ForecastPeriodCard: View {
                     factDivider
 
                     ForecastFact(
-                        label: "Precipitation",
+                        label: "Precipitation chance",
                         value: WeatherFormatters.percent(precipitationChance),
-                        icon: "drop.fill"
+                        icon: nil
                     )
 
                     if let wind {
@@ -345,22 +350,22 @@ private struct DayHourRow: View {
                 .foregroundStyle(WeatherTheme.primaryText)
                 .frame(width: 56, alignment: .leading)
 
-            ConditionIcon(condition: item.condition, isDaytime: isDaytime, size: 20)
-                .frame(width: 28)
+            ConditionIcon(
+                condition: item.condition,
+                isDaytime: isDaytime,
+                size: 20,
+                precipitationChance: item.precipitationChance
+            )
+            .frame(width: 28)
 
             Text(WeatherFormatters.temperature(item.temperature, unitSystem: unitSystem))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(WeatherTheme.primaryText)
                 .frame(width: 44, alignment: .leading)
 
-            HStack(spacing: 4) {
-                Image(systemName: "drop.fill")
-                    .foregroundStyle(WeatherTheme.accent)
-                Text(WeatherFormatters.percent(item.precipitationChance))
-                    .monospacedDigit()
-                    .foregroundStyle(WeatherTheme.secondaryText)
-            }
-            .font(.caption.weight(.medium))
+            PrecipitationChanceLabel(chance: item.precipitationChance, showsIcon: false)
+                .foregroundStyle(WeatherTheme.secondaryText)
+                .font(.caption.weight(.medium))
 
             Spacer(minLength: 0)
 

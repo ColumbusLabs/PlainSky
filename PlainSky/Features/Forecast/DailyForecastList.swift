@@ -66,6 +66,10 @@ private struct DailyForecastRow: View {
         WeatherFormatters.percent(item.nighttimePrecipitationChance)
     }
 
+    private var daytimeChance: Double? {
+        hasDaytime ? item.daytimePrecipitationChance : nil
+    }
+
     var body: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
@@ -109,14 +113,14 @@ private struct DailyForecastRow: View {
             temperatureColumn(value: high, label: "H", color: WeatherTheme.primaryText)
             temperatureColumn(value: low, label: "L", color: WeatherTheme.secondaryText)
 
-            precipitationColumn(value: dayChance, label: "Day")
+            precipitationColumn(chance: daytimeChance, label: "Day")
                 .padding(.leading, 2)
 
             Rectangle()
                 .fill(WeatherTheme.divider)
                 .frame(width: 1, height: 30)
 
-            precipitationColumn(value: nightChance, label: "Night")
+            precipitationColumn(chance: item.nighttimePrecipitationChance, label: "Night")
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -140,9 +144,10 @@ private struct DailyForecastRow: View {
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(WeatherTheme.primaryText)
 
-            Text("Day \(dayChance) · Night \(nightChance)")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(WeatherTheme.accent)
+            HStack(alignment: .top, spacing: 16) {
+                precipitationColumn(chance: daytimeChance, label: "Day")
+                precipitationColumn(chance: item.nighttimePrecipitationChance, label: "Night")
+            }
         }
     }
 
@@ -173,15 +178,11 @@ private struct DailyForecastRow: View {
         .frame(minWidth: 30)
     }
 
-    private func precipitationColumn(value: String, label: String) -> some View {
+    private func precipitationColumn(chance: Double?, label: String) -> some View {
         VStack(spacing: 1) {
-            HStack(spacing: 2) {
-                Image(systemName: "drop.fill")
-                    .font(.caption2)
-                Text(value)
-                    .font(.caption.weight(.semibold).monospacedDigit())
-            }
-            .foregroundStyle(WeatherTheme.accent)
+            PrecipitationChanceLabel(chance: chance)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(WeatherTheme.accent)
 
             Text(label)
                 .font(.caption2)

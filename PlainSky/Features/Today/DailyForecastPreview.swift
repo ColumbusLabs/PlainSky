@@ -50,8 +50,13 @@ struct DailyForecastPreview: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
 
-            ConditionIcon(condition: item.daytimeCondition, isDaytime: hasDaytime, size: 24)
-                .frame(height: 28)
+            ConditionIcon(
+                condition: item.daytimeCondition,
+                isDaytime: hasDaytime,
+                size: 24,
+                precipitationChance: chance(item)
+            )
+            .frame(height: 28)
 
             temperatures(item)
                 .font(.subheadline.monospacedDigit())
@@ -71,7 +76,12 @@ struct DailyForecastPreview: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(WeatherTheme.primaryText)
 
-            ConditionIcon(condition: item.daytimeCondition, isDaytime: hasDaytime, size: 24)
+            ConditionIcon(
+                condition: item.daytimeCondition,
+                isDaytime: hasDaytime,
+                size: 24,
+                precipitationChance: chance(item)
+            )
 
             Spacer(minLength: 8)
 
@@ -96,17 +106,15 @@ struct DailyForecastPreview: View {
         }
     }
 
-    private func precipitation(_ item: DailyForecastItem) -> some View {
-        let chance = item.daytimeHigh == nil
+    private func chance(_ item: DailyForecastItem) -> Double? {
+        item.daytimeHigh == nil
             ? item.nighttimePrecipitationChance
             : item.daytimePrecipitationChance
+    }
 
-        return HStack(spacing: 2) {
-            Image(systemName: "drop.fill")
-            Text(WeatherFormatters.percent(chance))
-                .monospacedDigit()
-        }
-        .font(.caption2.weight(.medium))
-        .foregroundStyle(WeatherTheme.accent)
+    private func precipitation(_ item: DailyForecastItem) -> some View {
+        PrecipitationChanceLabel(chance: chance(item), showsIcon: false)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(WeatherTheme.accent)
     }
 }

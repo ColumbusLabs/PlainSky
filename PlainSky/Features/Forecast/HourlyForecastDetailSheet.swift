@@ -86,10 +86,13 @@ struct HourlyForecastDetailSheet: View {
     private var hero: some View {
         WeatherCard {
             HStack(spacing: 16) {
-                Image(systemName: item.condition.symbolName)
-                    .symbolRenderingMode(.multicolor)
-                    .font(.system(size: 38))
-                    .frame(width: 56)
+                ConditionIcon(
+                    condition: item.condition,
+                    isDaytime: WeatherDaylight.isDaytime(item.date, solar: store.screenState.solarEvents.value),
+                    size: 38,
+                    precipitationChance: item.precipitationChance
+                )
+                .frame(width: 56)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(

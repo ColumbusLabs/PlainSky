@@ -50,14 +50,23 @@ enum MockWeather {
         )
 
         let temperatures = [74, 73, 72, 70, 68, 67, 66, 65, 64, 63, 62, 62, 61, 61, 62, 64, 67, 70, 73, 76, 78, 79, 78, 76]
-        let rainChances = [8, 8, 10, 12, 16, 20, 24, 28, 30, 26, 22, 18, 15, 12, 10, 8, 8, 6, 6, 8, 10, 12, 14, 16]
+        let rainChances = [8, 8, 29, 66, 16, 20, 24, 28, 30, 26, 22, 18, 15, 12, 10, 8, 8, 6, 6, 8, 10, 12, 14, 16]
 
         let hourly = temperatures.enumerated().map { index, temperature in
-            HourlyForecastItem(
+            let condition: WeatherCondition
+            if (2...3).contains(index) {
+                condition = .rain
+            } else if index < 5 {
+                condition = .partlyCloudy
+            } else {
+                condition = index < 14 ? .mostlyClear : .clear
+            }
+
+            return HourlyForecastItem(
                 date: calendar.date(byAdding: .hour, value: index, to: now) ?? now,
                 temperature: Double(temperature),
                 apparentTemperature: Double(temperature),
-                condition: index < 5 ? .partlyCloudy : (index < 14 ? .mostlyClear : .clear),
+                condition: condition,
                 precipitationChance: Double(rainChances[index]) / 100,
                 humidity: 0.56 + Double(min(index, 10)) * 0.02,
                 dewPoint: 58 + Double(index % 4),
@@ -69,8 +78,8 @@ enum MockWeather {
 
         let highs = [79, 82, 77, 73, 76, 80, 81]
         let lows = [61, 64, 59, 55, 57, 60, 62]
-        let conditions: [WeatherCondition] = [.partlyCloudy, .clear, .rain, .partlyCloudy, .clear, .clear, .cloudy]
-        let rain = [0.12, 0.08, 0.68, 0.22, 0.08, 0.10, 0.31]
+        let conditions: [WeatherCondition] = [.partlyCloudy, .rain, .rain, .partlyCloudy, .clear, .clear, .cloudy]
+        let rain = [0.12, 0.29, 0.66, 0.22, 0.08, 0.10, 0.31]
 
         let daily = (0..<7).map { index in
             DailyForecastItem(
@@ -79,7 +88,7 @@ enum MockWeather {
                 overnightLow: Double(lows[index]),
                 daytimeCondition: conditions[index],
                 nighttimeCondition: index == 2 ? .rain : .mostlyClear,
-                daytimeDescription: index == 2 ? "Showers likely, mainly during the afternoon." : "Comfortable with a mix of sun and clouds.",
+                daytimeDescription: index == 1 ? "A chance of showers." : (index == 2 ? "Showers likely, mainly during the afternoon." : "Comfortable with a mix of sun and clouds."),
                 nighttimeDescription: index == 2 ? "Showers tapering late." : "Mostly clear overnight.",
                 daytimePrecipitationChance: rain[index],
                 nighttimePrecipitationChance: max(0.04, rain[index] - 0.08),

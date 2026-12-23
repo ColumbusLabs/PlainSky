@@ -177,8 +177,13 @@ struct HourlyDetailRows: View {
                 .minimumScaleFactor(0.8)
                 .frame(width: timeWidth, alignment: .leading)
 
-            ConditionIcon(condition: item.condition, isDaytime: isDaytime, size: 20)
-                .frame(width: 28)
+            ConditionIcon(
+                condition: item.condition,
+                isDaytime: isDaytime,
+                size: 20,
+                precipitationChance: item.precipitationChance
+            )
+            .frame(width: 28)
 
             Text(
                 WeatherFormatters.temperature(
@@ -208,14 +213,11 @@ struct HourlyDetailRows: View {
                 Spacer(minLength: 0)
             }
 
-            Label(
-                WeatherFormatters.percent(item.precipitationChance),
-                systemImage: "drop.fill"
-            )
-            .font(.caption)
-            .foregroundStyle(WeatherTheme.accent)
-            .lineLimit(1)
-            .frame(width: 48, alignment: .trailing)
+            PrecipitationChanceLabel(chance: item.precipitationChance, showsIcon: false)
+                .font(.caption)
+                .foregroundStyle(WeatherTheme.accent)
+                .lineLimit(1)
+                .frame(width: 48, alignment: .trailing)
 
             Text(
                 WeatherFormatters.wind(

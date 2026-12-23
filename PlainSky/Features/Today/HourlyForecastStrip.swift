@@ -28,7 +28,8 @@ struct HourlyForecastStrip: View {
 
     private func cell(item: HourlyForecastItem, label: String) -> some View {
         let temperature = WeatherFormatters.temperature(item.temperature, unitSystem: store.unitSystem)
-        let precipitation = WeatherFormatters.percent(item.precipitationChance)
+        let precipitation = item.precipitationChance.map { WeatherFormatters.percent($0) } ?? "unavailable"
+        let isDaytime = WeatherDaylight.isDaytime(item.date, solar: store.screenState.solarEvents.value)
 
         return VStack(spacing: 8) {
             Text(label)
@@ -37,11 +38,9 @@ struct HourlyForecastStrip: View {
 
             ConditionIcon(
                 condition: item.condition,
-                isDaytime: WeatherDaylight.isDaytime(
-                    item.date,
-                    solar: store.screenState.solarEvents.value
-                ),
-                size: 22
+                isDaytime: isDaytime,
+                size: 22,
+                precipitationChance: item.precipitationChance
             )
             .frame(height: 26)
 
@@ -49,17 +48,13 @@ struct HourlyForecastStrip: View {
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(WeatherTheme.primaryText)
 
-            HStack(spacing: 2) {
-                Image(systemName: "drop.fill")
-                Text(precipitation)
-                    .monospacedDigit()
-            }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(WeatherTheme.accent)
+            PrecipitationChanceLabel(chance: item.precipitationChance, showsIcon: false)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(WeatherTheme.accent)
         }
         .frame(width: max(56, cellWidth))
         .padding(.vertical, 14)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label), \(temperature), precipitation \(precipitation)")
+        .accessibilityLabel("\(label), \(item.condition.displayName(isDaytime: isDaytime)), \(temperature), precipitation chance \(precipitation)")
     }
 }

@@ -62,8 +62,14 @@ struct ConditionsProvider: TimelineProvider {
                 dates += (0..<4).map { nextHour.addingTimeInterval(Double($0) * 3600) }
             }
 
+            if let snapshot {
+                dates += [snapshot.currentStamp, snapshot.hourlyStamp, snapshot.highStamp, snapshot.lowStamp]
+                    .compactMap { $0?.expiresAt }
+                    .filter { $0 > now && $0 <= now.addingTimeInterval(4 * 60 * 60) }
+            }
+            dates = Array(Set(dates)).sorted()
             let entries = dates.map {
-                ConditionsEntry(date: $0, snapshot: snapshot, unitSystem: settings.unitSystem)
+                ConditionsEntry(date: $0, snapshot: snapshot?.displayable(at: $0), unitSystem: settings.unitSystem)
             }
             completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(30 * 60))))
         }
@@ -71,48 +77,49 @@ struct ConditionsProvider: TimelineProvider {
 
     @MainActor
     private static func loadSnapshot(settings: SharedWeatherSettings) async -> WidgetWeatherSnapshot? {
+        guard let place = settings.homePlace else { return nil }
         let cached = loadCachedSnapshot(settings: settings)
-        guard let place = settings.homePlace else { return cached }
-
-        if let cached,
-           WeatherRequestLocationKey(cached.location) == WeatherRequestLocationKey(place),
+        if let cached, cached.temperature != nil, !cached.hours.isEmpty,
+           cached.high != nil || cached.low != nil,
            Date().timeIntervalSince(cached.asOf) < reuseAge {
             return cached
         }
 
         let repository = AppEnvironment.makeLiveRepository(includeWeatherKit: false)
-        let fetched: WeatherSnapshot? = await withTaskGroup(of: WeatherSnapshot?.self) { group in
-            group.addTask { try? await repository.load(location: place) }
+        let context = WeatherRefreshContext(location: place, trigger: .automatic)
+        let collector = WidgetWeatherRefreshCollector(location: place)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try? await repository.updates(for: place, context: context) { update in
+                    guard update.identity == context.identity else { return }
+                    collector.receive(update)
+                }
+            }
             group.addTask {
                 try? await Task.sleep(for: .seconds(20))
-                return nil
             }
-            let first = await group.next() ?? nil
+            await group.next()
             group.cancelAll()
-            return first
         }
 
-        guard let fetched,
-              let fresh = WidgetWeatherSnapshot(
-                state: WeatherScreenState(preview: fetched),
-                asOf: fetched.fetchedAt
-              ) else {
-            return cached
+        // A place can change while the provider is suspended.
+        guard let currentPlace = settings.homePlace,
+              WeatherRequestLocationKey(currentPlace) == WeatherRequestLocationKey(place) else {
+            return loadCachedSnapshot(settings: settings)
         }
-
-        settings.widgetSnapshot = fresh
-        return fresh
+        if let fresh = WidgetWeatherSnapshot(state: collector.state, asOf: Date()) {
+            let previous = settings.widgetExtensionSnapshot
+            if let previous, WeatherRequestLocationKey(previous.location) == WeatherRequestLocationKey(place) {
+                settings.widgetExtensionSnapshot = previous.merging(fresh, at: Date())
+            } else {
+                settings.widgetExtensionSnapshot = fresh
+            }
+        }
+        return loadCachedSnapshot(settings: settings)
     }
 
-    /// Older shared snapshots have no current-provider field. Remove any
-    /// ambiguous current values before they can be returned or reused.
     private static func loadCachedSnapshot(settings: SharedWeatherSettings) -> WidgetWeatherSnapshot? {
-        let stored = settings.widgetSnapshot
-        let displayable = stored?.widgetDisplaySnapshot
-        if stored != displayable {
-            settings.widgetSnapshot = displayable
-        }
-        return displayable
+        settings.displayableWidgetSnapshot(at: Date())
     }
 }
 
@@ -136,7 +143,7 @@ struct ConditionsWidgetView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("PlainSky")
                     .font(.system(size: 15, weight: .medium))
-                Text("Open the app to load weather.")
+                Text("Weather unavailable. Open the app to refresh.")
                     .font(.system(size: 13))
                     .opacity(0.8)
                 Spacer()
@@ -168,6 +175,13 @@ struct ConditionsWidgetView: View {
             Spacer(minLength: 6)
 
             HStack(spacing: 0) {
+                if hours.isEmpty {
+                    Text("Hourly forecast unavailable")
+                        .font(.system(size: 12))
+                        .opacity(0.8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 15)
+                }
                 ForEach(hours, id: \.date) { hour in
                     VStack(spacing: 5) {
                         Text(Self.compactHour(hour.date))
@@ -181,7 +195,7 @@ struct ConditionsWidgetView: View {
 
             Spacer(minLength: 6)
 
-            Text("As of \(Self.compactTime(snapshot.asOf))")
+            Text("Checked \(Self.compactTime(snapshot.asOf))")
                 .font(.system(size: 12))
                 .opacity(0.75)
                 .padding(.horizontal, 15)
@@ -193,7 +207,7 @@ struct ConditionsWidgetView: View {
     }
 
     private func currentLine(_ snapshot: WidgetWeatherSnapshot) -> String {
-        let temp = snapshot.temperature.map(temperature) ?? "—"
+        let temp = snapshot.temperature.map(temperature) ?? "Current unavailable"
         guard let description = snapshot.conditionDescription, !description.isEmpty else { return temp }
         return "\(temp) \(description)"
     }
@@ -203,7 +217,7 @@ struct ConditionsWidgetView: View {
         case let (high?, low?): "H \(temperature(high)) • L \(temperature(low))"
         case let (high?, nil): "H \(temperature(high))"
         case let (nil, low?): "L \(temperature(low))"
-        case (nil, nil): ""
+        case (nil, nil): "High/low unavailable"
         }
     }
 

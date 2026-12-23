@@ -64,6 +64,7 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
     struct Hour: Codable, Hashable, Sendable {
         var date: Date
         var temperature: Double
+        var stamp: ProductStamp? = nil
     }
 
     var location: WeatherLocation
@@ -78,18 +79,67 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
     var hours: [Hour]
     var solar: SolarWeather?
     var asOf: Date
+    // Optional for snapshots written by earlier versions of the app.
+    var currentStamp: ProductStamp?
+    var hourlyStamp: ProductStamp?
+    var dailyStamp: ProductStamp?
+    var highStamp: ProductStamp?
+    var lowStamp: ProductStamp?
+
+    struct ProductStamp: Codable, Hashable, Sendable {
+        let validatedAt: Date
+        let sourceAt: Date
+        let expiresAt: Date
+        // Nil decodes safely for stamps written before this distinction existed.
+        let isSourceBacked: Bool?
+
+        init(validation: WeatherValidationMetadata, sourceAt: Date, expiresAt: Date) {
+            validatedAt = validation.validatedAt
+            self.sourceAt = sourceAt
+            self.expiresAt = expiresAt
+            isSourceBacked = true
+        }
+
+        init(validatedAt: Date, expiresAt: Date) {
+            self.validatedAt = validatedAt
+            sourceAt = validatedAt
+            self.expiresAt = expiresAt
+            isSourceBacked = false
+        }
+
+        func isValid(at date: Date) -> Bool {
+            expiresAt > date && sourceAt <= date.addingTimeInterval(10 * 60)
+                && validatedAt <= date.addingTimeInterval(10 * 60)
+        }
+
+        func isNewer(than other: ProductStamp) -> Bool {
+            if (isSourceBacked == true) != (other.isSourceBacked == true) {
+                return isSourceBacked == true
+            }
+            return sourceAt > other.sourceAt || (sourceAt == other.sourceAt && validatedAt > other.validatedAt)
+        }
+    }
 
     /// Builds from fresh screen state only; unavailable products stay empty
     /// rather than being filled with placeholder values.
     init?(state: WeatherScreenState, asOf: Date) {
-        let provider = state.current.validation?.provider
+        let currentValidation = state.current.validation
+        let provider = currentValidation?.provider
         let current = Self.allowsCurrentConditions(from: provider)
+            && (provider == .mock || currentValidation?.sourceObservedAt != nil)
             ? state.current.value
             : nil
-        let hourly = state.hourly.value ?? []
-        guard current != nil || !hourly.isEmpty else { return nil }
-
-        let today = state.daily.value?.first
+        let hourlyValidation = state.hourly.validation
+        let dailyValidation = state.daily.validation
+        let hourly = Self.allowsForecast(from: hourlyValidation) ? (state.hourly.value ?? []) : []
+        var calendar = Calendar(identifier: .gregorian)
+        let timeZone = state.timeZoneIdentifier.flatMap(TimeZone.init(identifier:))
+            ?? (dailyValidation?.provider == .mock ? .current : nil)
+        if let timeZone { calendar.timeZone = timeZone }
+        let today = timeZone != nil && Self.allowsForecast(from: dailyValidation)
+            ? state.daily.value?.first { calendar.isDate($0.date, inSameDayAs: asOf) }
+            : nil
+        guard current != nil || !hourly.isEmpty || today != nil else { return nil }
         location = state.location
         temperature = current?.temperature
         currentProvider = current == nil ? nil : provider?.rawValue
@@ -101,9 +151,56 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         condition = current?.condition
         high = today?.daytimeHigh
         low = today?.overnightLow
-        hours = hourly.map { Hour(date: $0.date, temperature: $0.temperature) }
+        hours = hourly.map { item in
+            var hour = Hour(date: item.date, temperature: item.temperature)
+            if let validation = hourlyValidation {
+                let issuedAt = validation.sourceIssuedAt ?? validation.validatedAt
+                let periodEnd = item.source.validTo ?? item.date.addingTimeInterval(3600)
+                hour.stamp = ProductStamp(
+                    validation: validation,
+                    sourceAt: issuedAt,
+                    expiresAt: min(periodEnd, issuedAt.addingTimeInterval(12 * 60 * 60))
+                )
+            }
+            return hour
+        }
         solar = state.solarEvents.value
         self.asOf = asOf
+        if let validation = state.current.validation, current != nil {
+            let observedAt = validation.sourceObservedAt ?? validation.validatedAt
+            let expiresAt = min(validation.expiresAt ?? .distantFuture, observedAt.addingTimeInterval(90 * 60))
+            currentStamp = ProductStamp(validation: validation, sourceAt: observedAt, expiresAt: expiresAt)
+        } else {
+            currentStamp = nil
+        }
+        if let validation = state.hourly.validation, !hourly.isEmpty {
+            let issuedAt = validation.sourceIssuedAt ?? validation.validatedAt
+            let coverageEnd = hourly.map { $0.source.validTo ?? $0.date.addingTimeInterval(3600) }.max() ?? asOf
+            hourlyStamp = ProductStamp(
+                validation: validation,
+                sourceAt: issuedAt,
+                expiresAt: min(coverageEnd, issuedAt.addingTimeInterval(12 * 60 * 60))
+            )
+        } else {
+            hourlyStamp = nil
+        }
+        if let validation = state.daily.validation, let today {
+            let issuedAt = validation.sourceIssuedAt ?? validation.validatedAt
+            let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: asOf)) ?? asOf
+            let periodEnd = today.source.validTo ?? midnight
+            let stamp = ProductStamp(
+                validation: validation,
+                sourceAt: issuedAt,
+                expiresAt: min(midnight, periodEnd, issuedAt.addingTimeInterval(12 * 60 * 60))
+            )
+            dailyStamp = stamp
+            highStamp = high == nil ? nil : stamp
+            lowStamp = low == nil ? nil : stamp
+        } else {
+            dailyStamp = nil
+            highStamp = nil
+            lowStamp = nil
+        }
     }
 
     init(
@@ -128,6 +225,11 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         self.hours = hours
         self.solar = solar
         self.asOf = asOf
+        currentStamp = nil
+        hourlyStamp = nil
+        dailyStamp = nil
+        highStamp = nil
+        lowStamp = nil
     }
 
     /// Current values from old snapshots have no source metadata. Keep their
@@ -149,6 +251,103 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         return snapshot
     }
 
+    /// Applies product-specific expiry without refreshing the age of retained values.
+    func displayable(at date: Date) -> WidgetWeatherSnapshot? {
+        guard var snapshot = widgetDisplaySnapshot else { return nil }
+        let current = snapshot.currentStamp ?? ProductStamp(
+            validatedAt: snapshot.asOf,
+            expiresAt: snapshot.asOf.addingTimeInterval(15 * 60)
+        )
+        let hourly = snapshot.hourlyStamp ?? ProductStamp(
+            validatedAt: snapshot.asOf,
+            expiresAt: snapshot.asOf.addingTimeInterval(12 * 60 * 60)
+        )
+        // Legacy daily snapshots don't carry the location's forecast day or
+        // time zone, so their high and low cannot safely be labeled today.
+        let high = snapshot.highStamp ?? snapshot.dailyStamp
+        let low = snapshot.lowStamp ?? snapshot.dailyStamp
+        if !current.isValid(at: date) {
+            snapshot.temperature = nil
+            snapshot.currentProvider = nil
+            snapshot.conditionDescription = nil
+            snapshot.condition = nil
+        }
+        snapshot.hours = snapshot.hours.compactMap { hour in
+            var hour = hour
+            let stamp = hour.stamp ?? hourly
+            guard hour.date > date, stamp.isValid(at: date) else { return nil }
+            hour.stamp = stamp
+            return hour
+        }
+        if high.map({ !$0.isValid(at: date) }) ?? true {
+            snapshot.high = nil
+        }
+        if low.map({ !$0.isValid(at: date) }) ?? true {
+            snapshot.low = nil
+        }
+        guard snapshot.temperature != nil || !snapshot.hours.isEmpty || snapshot.high != nil || snapshot.low != nil else {
+            return nil
+        }
+        snapshot.currentStamp = snapshot.temperature == nil ? nil : current
+        snapshot.hourlyStamp = snapshot.hours.compactMap(\.stamp).min { $0.validatedAt < $1.validatedAt }
+        snapshot.highStamp = snapshot.high == nil ? nil : high
+        snapshot.lowStamp = snapshot.low == nil ? nil : low
+        snapshot.dailyStamp = [snapshot.highStamp, snapshot.lowStamp].compactMap { $0 }
+            .min { $0.validatedAt < $1.validatedAt }
+        snapshot.asOf = ([snapshot.currentStamp, snapshot.highStamp, snapshot.lowStamp]
+            .compactMap { $0?.validatedAt } + snapshot.hours.compactMap { $0.stamp?.validatedAt })
+            .min() ?? snapshot.asOf
+        return snapshot
+    }
+
+    /// Combines independent partial updates for the same place, keeping the
+    /// most recent source for each product.
+    func merging(_ other: WidgetWeatherSnapshot, at date: Date) -> WidgetWeatherSnapshot {
+        guard WeatherRequestLocationKey(location) == WeatherRequestLocationKey(other.location) else { return self }
+        guard let incoming = other.displayable(at: date) else { return self }
+        guard var result = displayable(at: date) else { return incoming }
+
+        if let incomingStamp = incoming.currentStamp,
+           result.currentStamp.map({ incomingStamp.isNewer(than: $0) }) ?? true {
+            result.temperature = incoming.temperature
+            result.currentProvider = incoming.currentProvider
+            result.conditionDescription = incoming.conditionDescription
+            result.condition = incoming.condition
+            result.currentStamp = incomingStamp
+        }
+        var hoursByDate = Dictionary(result.hours.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+        for hour in incoming.hours {
+            guard let incomingStamp = hour.stamp else { continue }
+            if let existing = hoursByDate[hour.date], let oldStamp = existing.stamp,
+               !incomingStamp.isNewer(than: oldStamp) { continue }
+            hoursByDate[hour.date] = hour
+        }
+        result.hours = hoursByDate.values.sorted { $0.date < $1.date }
+        result.hourlyStamp = result.hours.compactMap(\.stamp).min { $0.validatedAt < $1.validatedAt }
+        if let incomingStamp = incoming.highStamp,
+           result.highStamp.map({ incomingStamp.isNewer(than: $0) }) ?? true {
+            result.high = incoming.high
+            result.highStamp = incomingStamp
+        }
+        if let incomingStamp = incoming.lowStamp,
+           result.lowStamp.map({ incomingStamp.isNewer(than: $0) }) ?? true {
+            result.low = incoming.low
+            result.lowStamp = incomingStamp
+        }
+        result.dailyStamp = [result.highStamp, result.lowStamp].compactMap { $0 }
+            .min { $0.validatedAt < $1.validatedAt }
+        result.asOf = ([result.currentStamp, result.highStamp, result.lowStamp]
+            .compactMap { $0?.validatedAt } + result.hours.compactMap { $0.stamp?.validatedAt })
+            .min() ?? result.asOf
+        return result
+    }
+
+    private static func allowsForecast(from validation: WeatherValidationMetadata?) -> Bool {
+        guard let validation else { return false }
+        return validation.provider == .mock
+            || (validation.provider == .nwsForecast && validation.sourceIssuedAt != nil)
+    }
+
     private static func allowsCurrentConditions(from provider: WeatherProvider?) -> Bool {
         provider == .nwsObservation || provider == .mock
     }
@@ -160,6 +359,37 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
     /// The next `count` whole hours after `date`.
     func upcomingHours(after date: Date, count: Int = 3) -> [Hour] {
         Array(hours.filter { $0.date > date }.prefix(count))
+    }
+}
+
+/// Collects independently delivered weather products for background consumers.
+@MainActor
+final class WidgetWeatherRefreshCollector {
+    private(set) var state: WeatherScreenState
+
+    init(location: WeatherLocation) {
+        state = WeatherScreenState(location: location)
+    }
+
+    func receive(_ update: WeatherProductUpdate) {
+        switch update.event {
+        case let .routeRevision(revision, timeZoneIdentifier):
+            if let oldRevision = state.routeRevision, oldRevision != revision {
+                state.hourly = .loading
+                state.daily = .loading
+            }
+            state.routeRevision = revision
+            state.timeZoneIdentifier = timeZoneIdentifier
+        case let .current(value):
+            if value.value != nil || state.current.value == nil { state.current = value }
+        case let .hourly(value):
+            if value.value?.isEmpty == false || state.hourly.value == nil { state.hourly = value }
+        case let .daily(value):
+            if value.value?.isEmpty == false || state.daily.value == nil { state.daily = value }
+        case let .minutePrecipitation(value): state.minutePrecipitation = value
+        case let .solarEvents(value): state.solarEvents = value
+        default: break
+        }
     }
 }
 
@@ -176,6 +406,7 @@ struct SharedWeatherSettings: @unchecked Sendable {
         static let homePlace = "shared.homePlace"
         static let unitSystem = "shared.unitSystem"
         static let widgetSnapshot = "shared.widgetSnapshot"
+        static let widgetExtensionSnapshot = "shared.widgetExtensionSnapshot"
         static let notificationPreferences = "shared.notificationPreferences"
         static let notifierState = "shared.notifierState"
         static let pushToken = "shared.pushToken"
@@ -212,6 +443,25 @@ struct SharedWeatherSettings: @unchecked Sendable {
     var widgetSnapshot: WidgetWeatherSnapshot? {
         get { decode(WidgetWeatherSnapshot.self, key: Key.widgetSnapshot) }
         nonmutating set { encode(newValue, key: Key.widgetSnapshot) }
+    }
+
+    /// The app and widget write separate values so simultaneous processes
+    /// cannot overwrite each other's partial refresh.
+    var widgetExtensionSnapshot: WidgetWeatherSnapshot? {
+        get { decode(WidgetWeatherSnapshot.self, key: Key.widgetExtensionSnapshot) }
+        nonmutating set { encode(newValue, key: Key.widgetExtensionSnapshot) }
+    }
+
+    func displayableWidgetSnapshot(at date: Date) -> WidgetWeatherSnapshot? {
+        guard let place = homePlace else { return nil }
+        let key = WeatherRequestLocationKey(place)
+        let snapshots = [widgetSnapshot, widgetExtensionSnapshot]
+            .compactMap { $0 }
+            .filter { WeatherRequestLocationKey($0.location) == key }
+            .compactMap { $0.displayable(at: date) }
+        return snapshots.dropFirst().reduce(snapshots.first) { combined, next in
+            combined?.merging(next, at: date) ?? next
+        }
     }
 
     var notificationPreferences: WeatherNotificationPreferences {
