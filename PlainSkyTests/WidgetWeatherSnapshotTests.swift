@@ -113,6 +113,23 @@ final class WidgetWeatherSnapshotTests: XCTestCase {
         XCTAssertEqual(merged.asOf, now)
     }
 
+    func testEveningForecastWithoutHighDoesNotHoldBackCheckedTime() throws {
+        let afternoon = try XCTUnwrap(WidgetWeatherSnapshot(state: fixtureState(), asOf: now))
+        let later = now.addingTimeInterval(1800)
+        var evening = fixtureState(validatedAt: later)
+        if case let .available(items, validation) = evening.daily {
+            var tonight = items[0]
+            tonight.daytimeHigh = nil
+            evening.daily = .available([tonight], validation)
+        }
+        let incoming = try XCTUnwrap(WidgetWeatherSnapshot(state: evening, asOf: later))
+        let merged = afternoon.merging(incoming, at: later)
+        XCTAssertEqual(merged.high, afternoon.high)
+        XCTAssertEqual(merged.highStamp?.validatedAt, now)
+        XCTAssertEqual(merged.asOf, later)
+        XCTAssertEqual(merged.displayable(at: later)?.asOf, later)
+    }
+
     func testLateOlderResultsCannotReplaceNewerProducts() throws {
         let newer = try XCTUnwrap(WidgetWeatherSnapshot(
             state: fixtureState(validatedAt: now.addingTimeInterval(300)), asOf: now.addingTimeInterval(300)
@@ -132,7 +149,11 @@ final class WidgetWeatherSnapshotTests: XCTestCase {
         let visible = try XCTUnwrap(forecast.displayable(at: now.addingTimeInterval(3600)))
         XCTAssertNil(visible.temperature)
         XCTAssertNotNil(visible.high)
-        XCTAssertEqual(visible.hours.count, 2)
+        XCTAssertEqual(visible.upcomingHours(after: now.addingTimeInterval(3600)).count, 2)
+        XCTAssertEqual(
+            visible.forecastTemperature(at: now.addingTimeInterval(5400)),
+            forecast.hours.first?.temperature
+        )
         XCTAssertNil(forecast.displayable(at: now.addingTimeInterval(12 * 3600)))
     }
 

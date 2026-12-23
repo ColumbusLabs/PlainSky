@@ -52,20 +52,21 @@ struct ConditionsProvider: TimelineProvider {
             let now = Date()
 
             // One entry per hour boundary so the three hourly columns advance
-            // even between data refreshes.
+            // even between data refreshes. iOS can postpone reloads for hours,
+            // especially overnight, so cover the forecast's 12-hour lifetime.
             var dates = [now]
             if let nextHour = Calendar.current.nextDate(
                 after: now,
                 matching: DateComponents(minute: 0),
                 matchingPolicy: .nextTime
             ) {
-                dates += (0..<4).map { nextHour.addingTimeInterval(Double($0) * 3600) }
+                dates += (0..<12).map { nextHour.addingTimeInterval(Double($0) * 3600) }
             }
 
             if let snapshot {
                 dates += [snapshot.currentStamp, snapshot.hourlyStamp, snapshot.highStamp, snapshot.lowStamp]
                     .compactMap { $0?.expiresAt }
-                    .filter { $0 > now && $0 <= now.addingTimeInterval(4 * 60 * 60) }
+                    .filter { $0 > now && $0 <= now.addingTimeInterval(12 * 60 * 60) }
             }
             dates = Array(Set(dates)).sorted()
             let entries = dates.map {
@@ -86,7 +87,7 @@ struct ConditionsProvider: TimelineProvider {
         }
 
         let repository = AppEnvironment.makeLiveRepository(includeWeatherKit: false)
-        let context = WeatherRefreshContext(location: place, trigger: .automatic)
+        let context = WeatherRefreshContext(location: place, trigger: .automatic, requestBudgets: .background)
         let collector = WidgetWeatherRefreshCollector(location: place)
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -207,7 +208,11 @@ struct ConditionsWidgetView: View {
     }
 
     private func currentLine(_ snapshot: WidgetWeatherSnapshot) -> String {
-        let temp = snapshot.temperature.map(temperature) ?? "Current unavailable"
+        guard let current = snapshot.temperature else {
+            return snapshot.forecastTemperature(at: entry.date).map { "\(temperature($0)) Forecast" }
+                ?? "Current unavailable"
+        }
+        let temp = temperature(current)
         guard let description = snapshot.conditionDescription, !description.isEmpty else { return temp }
         return "\(temp) \(description)"
     }

@@ -28,7 +28,7 @@ enum WeatherBackgroundRefresh {
         let repository = AppEnvironment.makeLiveRepository(
             includeWeatherKit: AppEnvironment.dataMode == .liveNWSWeatherKit
         )
-        let context = WeatherRefreshContext(location: place, trigger: .automatic)
+        let context = WeatherRefreshContext(location: place, trigger: .automatic, requestBudgets: .background)
         let collector = WidgetWeatherRefreshCollector(location: place)
         try? await repository.updates(for: place, context: context) { update in
             guard update.identity == context.identity else { return }

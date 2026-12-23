@@ -65,6 +65,8 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         var date: Date
         var temperature: Double
         var stamp: ProductStamp? = nil
+
+        var end: Date { date.addingTimeInterval(3600) }
     }
 
     var location: WeatherLocation
@@ -275,7 +277,7 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         snapshot.hours = snapshot.hours.compactMap { hour in
             var hour = hour
             let stamp = hour.stamp ?? hourly
-            guard hour.date > date, stamp.isValid(at: date) else { return nil }
+            guard hour.end > date, stamp.isValid(at: date) else { return nil }
             hour.stamp = stamp
             return hour
         }
@@ -294,9 +296,7 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         snapshot.lowStamp = snapshot.low == nil ? nil : low
         snapshot.dailyStamp = [snapshot.highStamp, snapshot.lowStamp].compactMap { $0 }
             .min { $0.validatedAt < $1.validatedAt }
-        snapshot.asOf = ([snapshot.currentStamp, snapshot.highStamp, snapshot.lowStamp]
-            .compactMap { $0?.validatedAt } + snapshot.hours.compactMap { $0.stamp?.validatedAt })
-            .min() ?? snapshot.asOf
+        snapshot.asOf = snapshot.lastChecked(at: date)
         return snapshot
     }
 
@@ -336,9 +336,7 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         }
         result.dailyStamp = [result.highStamp, result.lowStamp].compactMap { $0 }
             .min { $0.validatedAt < $1.validatedAt }
-        result.asOf = ([result.currentStamp, result.highStamp, result.lowStamp]
-            .compactMap { $0?.validatedAt } + result.hours.compactMap { $0.stamp?.validatedAt })
-            .min() ?? result.asOf
+        result.asOf = result.lastChecked(at: date)
         return result
     }
 
@@ -354,6 +352,21 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
 
     private static func allowsCurrentConditions(from provider: String?) -> Bool {
         provider == WeatherProvider.nwsObservation.rawValue || provider == WeatherProvider.mock.rawValue
+    }
+
+    /// Oldest check among the products on screen. NWS drops today's high from
+    /// its evening forecast, so a retained high or low must not make a daily
+    /// forecast that was just checked look old.
+    private func lastChecked(at date: Date) -> Date {
+        let daily = [highStamp, lowStamp].compactMap { $0?.validatedAt }.max()
+        let visibleHours = hours.filter { $0.end > date }.prefix(4).compactMap { $0.stamp?.validatedAt }
+        return ([currentStamp?.validatedAt, daily].compactMap { $0 } + visibleHours).min() ?? asOf
+    }
+
+    /// Forecast for the hour containing `date`, shown when no station
+    /// observation is recent enough.
+    func forecastTemperature(at date: Date) -> Double? {
+        hours.first { $0.date <= date && $0.end > date }?.temperature
     }
 
     /// The next `count` whole hours after `date`.

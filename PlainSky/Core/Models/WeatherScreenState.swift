@@ -62,6 +62,19 @@ struct WeatherRequestBudgets: Sendable {
     }
 
     static let standard = WeatherRequestBudgets()
+
+    /// For the widget and background refresh, where nobody is waiting and the
+    /// radio and caches are often cold. Fits the widget's 20-second limit.
+    static let background = WeatherRequestBudgets(
+        current: .seconds(16),
+        currentCandidate: .seconds(6),
+        routing: .seconds(10),
+        stationDirectory: .seconds(12),
+        alerts: .seconds(10),
+        hourly: .seconds(16),
+        daily: .seconds(16),
+        grid: .seconds(16)
+    )
 }
 
 struct WeatherRefreshContext: Sendable {
