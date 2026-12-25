@@ -7,6 +7,11 @@ protocol RadarTileOverlay: MKTileOverlay {
     var frame: RadarFrame { get }
     var zoomRecorder: RequestedZoomRecorder { get }
 
+    func cacheKey(for path: MKTileOverlayPath) -> String
+    /// The decoded tile if it has already been loaded, without starting a load.
+    func cachedImage(at path: MKTileOverlayPath) -> CGImage?
+    /// Loads, smooths, and caches the decoded tile, coalescing duplicate in-flight loads.
+    func loadTileImage(at path: MKTileOverlayPath) async -> CGImage?
     func prefetchTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void)
     /// The finished tile if it has already been loaded, without starting a load.
     func cachedTile(at path: MKTileOverlayPath) -> Data?
@@ -50,13 +55,8 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
     let frame: RadarFrame
     let zoomRecorder = RequestedZoomRecorder()
 
-    private static let tileCache: NSCache<NSURL, NSData> = {
-        let cache = NSCache<NSURL, NSData>()
-        cache.totalCostLimit = 32 * 1024 * 1024
-        return cache
-    }()
-
     private static let sourceLoader = ForecastSourceTileLoader()
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// HRRR runs on a 3 km grid.
     static let cellMeters: Double = 3_000
@@ -160,6 +160,47 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
 
     // MARK: Loading
 
+    func cacheKey(for path: MKTileOverlayPath) -> String {
+        "\(frame.id)|\(path.z)/\(path.x)/\(path.y)"
+    }
+
+    func cachedImage(at path: MKTileOverlayPath) -> CGImage? {
+        RadarTileImageCache.image(forKey: cacheKey(for: path))
+    }
+
+    func loadTileImage(at path: MKTileOverlayPath) async -> CGImage? {
+        let key = cacheKey(for: path)
+        if let cached = RadarTileImageCache.image(forKey: key) {
+            return cached
+        }
+
+        let plan = Self.sourcePlan(for: path, minimumZoom: minimumZ)
+        let sourceURLs = plan.sourceTiles.map { ($0, self.url(forTilePath: $0)) }
+
+        return try? await RadarTileLoadCoalescer.shared.image(forKey: key) {
+            let sources = try await withThrowingTaskGroup(
+                of: (MKTileOverlayPath, CGImage?).self
+            ) { group in
+                for (sourcePath, sourceURL) in sourceURLs {
+                    group.addTask {
+                        (sourcePath, try await Self.sourceLoader.image(for: sourceURL))
+                    }
+                }
+
+                var images: [(path: MKTileOverlayPath, image: CGImage)] = []
+                for try await (sourcePath, image) in group {
+                    if let image { images.append((path: sourcePath, image: image)) }
+                }
+                return images
+            }
+
+            guard let image = Self.smoothedImage(from: sources, plan: plan) else {
+                throw ProviderError.invalidResponse
+            }
+            return image
+        }
+    }
+
     override func loadTile(
         at path: MKTileOverlayPath,
         result: @escaping (Data?, Error?) -> Void
@@ -169,7 +210,7 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
     }
 
     func cachedTile(at path: MKTileOverlayPath) -> Data? {
-        Self.tileCache.object(forKey: url(forTilePath: path) as NSURL) as Data?
+        cachedImage(at: path).flatMap(RadarTileSmoother.pngData)
     }
 
     /// Same as `loadTile` but without recording the zoom, for prefetch requests.
@@ -177,52 +218,22 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
         at path: MKTileOverlayPath,
         result: @escaping (Data?, Error?) -> Void
     ) {
-        let url = url(forTilePath: path)
-
-        if let cached = Self.tileCache.object(forKey: url as NSURL) {
-            result(cached as Data, nil)
-            return
-        }
-
-        let plan = Self.sourcePlan(for: path, minimumZoom: minimumZ)
-        let sourceURLs = plan.sourceTiles.map { ($0, self.url(forTilePath: $0)) }
-
         Task.detached(priority: .utility) {
-            do {
-                let sources = try await withThrowingTaskGroup(
-                    of: (MKTileOverlayPath, CGImage?).self
-                ) { group in
-                    for (sourcePath, sourceURL) in sourceURLs {
-                        group.addTask {
-                            (sourcePath, try await Self.sourceLoader.image(for: sourceURL))
-                        }
-                    }
-
-                    var images: [(path: MKTileOverlayPath, image: CGImage)] = []
-                    for try await (sourcePath, image) in group {
-                        if let image { images.append((path: sourcePath, image: image)) }
-                    }
-                    return images
-                }
-
-                guard let tile = Self.smoothedTile(from: sources, plan: plan) else {
-                    throw ProviderError.invalidResponse
-                }
-
-                Self.tileCache.setObject(tile as NSData, forKey: url as NSURL, cost: tile.count)
-                result(tile, nil)
-            } catch {
-                result(nil, error)
+            guard let image = await self.loadTileImage(at: path),
+                  let data = RadarTileSmoother.pngData(image) else {
+                result(nil, ProviderError.invalidResponse)
+                return
             }
+            result(data, nil)
         }
     }
 
     /// Stitches the recolored source tiles over the plan's region, then smooths the tile out
-    /// of the middle of it.
-    static func smoothedTile(
+    /// of the middle of it directly into a `CGImage`.
+    static func smoothedImage(
         from sources: [(path: MKTileOverlayPath, image: CGImage)],
         plan: SourcePlan
-    ) -> Data? {
+    ) -> CGImage? {
         let regionSize = plan.region.width
         let tileSize = CGFloat(sourceTilePixels)
         let regionExtent = CGRect(x: 0, y: 0, width: regionSize, height: regionSize)
@@ -238,16 +249,21 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
                 .composited(over: stitched)
         }
 
-        guard let smoothed = RadarTileSmoother.smooth(
+        return RadarTileSmoother.smooth(
             stitched.cropped(to: regionExtent),
             margin: plan.smoothing?.margin ?? 0,
             sigma: plan.smoothing?.sigma ?? 0,
             outputPixels: outputPixels
-        ) else {
-            return nil
-        }
+        )
+    }
 
-        return RadarTileSmoother.pngData(smoothed)
+    /// Stitches the recolored source tiles over the plan's region, then smooths the tile out
+    /// of the middle of it.
+    static func smoothedTile(
+        from sources: [(path: MKTileOverlayPath, image: CGImage)],
+        plan: SourcePlan
+    ) -> Data? {
+        smoothedImage(from: sources, plan: plan).flatMap(RadarTileSmoother.pngData)
     }
 
     // MARK: Recoloring
@@ -257,14 +273,13 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
         let height = image.height
         let bytesPerRow = width * 4
 
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
+        guard let context = CGContext(
                   data: nil,
                   width: width,
                   height: height,
                   bitsPerComponent: 8,
                   bytesPerRow: bytesPerRow,
-                  space: colorSpace,
+                  space: sRGBColorSpace,
                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               ),
               let buffer = context.data else {
@@ -274,8 +289,14 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         let pixels = buffer.bindMemory(to: UInt8.self, capacity: bytesPerRow * height)
+        var lastKey: UInt32 = .max
+        var lastMapped: UInt32?
+
         for offset in stride(from: 0, to: bytesPerRow * height, by: 4) {
-            guard pixels[offset + 3] == 255 else {
+            let alpha = pixels[offset + 3]
+            if alpha == 0 { continue }
+
+            guard alpha == 255 else {
                 clear(pixels, at: offset)
                 continue
             }
@@ -284,7 +305,16 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
                 | UInt32(pixels[offset + 1]) << 8
                 | UInt32(pixels[offset + 2])
 
-            guard let mapped = ForecastRadarPalette.iemToNOAA[key] else {
+            let mapped: UInt32?
+            if key == lastKey {
+                mapped = lastMapped
+            } else {
+                mapped = ForecastRadarPalette.iemToNOAA[key]
+                lastKey = key
+                lastMapped = mapped
+            }
+
+            guard let mapped else {
                 clear(pixels, at: offset)
                 continue
             }
@@ -311,7 +341,7 @@ final class ForecastRadarTileOverlay: MKTileOverlay, RadarTileOverlay {
 actor ForecastSourceTileLoader {
     private let cache: NSCache<NSURL, CGImage> = {
         let cache = NSCache<NSURL, CGImage>()
-        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.totalCostLimit = 16 * 1024 * 1024
         return cache
     }()
     private var inFlight: [URL: Task<CGImage?, Error>] = [:]
@@ -326,7 +356,7 @@ actor ForecastSourceTileLoader {
             return try await task.value
         }
 
-        let task = Task<CGImage?, Error> {
+        let task = Task.detached(priority: .utility) {
             try await Self.fetch(url)
         }
         inFlight[url] = task
@@ -347,7 +377,7 @@ actor ForecastSourceTileLoader {
             forHTTPHeaderField: "User-Agent"
         )
 
-        let (data, response) = try await URLSession.weather.data(for: request)
+        let (data, response) = try await URLSession.radar.data(for: request)
         guard let response = response as? HTTPURLResponse else {
             throw ProviderError.invalidResponse
         }

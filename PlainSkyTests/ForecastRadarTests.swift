@@ -50,19 +50,29 @@ final class ForecastRadarTests: XCTestCase {
     }
 
     func testRecolorMapsKnownReflectivityAndDropsUnknownColors() throws {
-        let image = try RadarTestImages.make(width: 2, height: 1) { x, _ in
-            x == 0 ? (13, 158, 17, 255) : (1, 2, 3, 255)
+        let image = try RadarTestImages.make(width: 5, height: 1) { x, _ in
+            switch x {
+            case 0, 1: (13, 158, 17, 255) // repeated adjacent known color run
+            case 2: (0, 0, 0, 0)          // transparent pixel skipped
+            case 3: (13, 158, 17, 128)    // semi-transparent pixel cleared
+            default: (1, 2, 3, 255)       // unknown opaque color cleared
+            }
         }
 
         let recolored = try XCTUnwrap(ForecastRadarTileOverlay.recolor(image))
         let pixels = try RadarTestImages.rgbaPixels(of: recolored)
 
         let mapped = try XCTUnwrap(ForecastRadarPalette.iemToNOAA[0x0D9E11])
-        XCTAssertEqual(pixels[0], UInt8((mapped >> 16) & 0xFF))
-        XCTAssertEqual(pixels[1], UInt8((mapped >> 8) & 0xFF))
-        XCTAssertEqual(pixels[2], UInt8(mapped & 0xFF))
-        XCTAssertEqual(pixels[3], 255)
-        XCTAssertEqual(pixels[7], 0)
+        for pixelIndex in 0...1 {
+            let offset = pixelIndex * 4
+            XCTAssertEqual(pixels[offset], UInt8((mapped >> 16) & 0xFF))
+            XCTAssertEqual(pixels[offset + 1], UInt8((mapped >> 8) & 0xFF))
+            XCTAssertEqual(pixels[offset + 2], UInt8(mapped & 0xFF))
+            XCTAssertEqual(pixels[offset + 3], 255)
+        }
+        XCTAssertEqual(pixels[2 * 4 + 3], 0)
+        XCTAssertEqual(pixels[3 * 4 + 3], 0)
+        XCTAssertEqual(pixels[4 * 4 + 3], 0)
     }
 
     func testSourcePlanUsesTheTileItselfWhereCellsAreSubPixel() {

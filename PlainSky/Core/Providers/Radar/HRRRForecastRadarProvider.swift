@@ -43,7 +43,7 @@ struct HRRRForecastRadarProvider {
         let (data, _) = try await httpClient.data(for: request)
         let metadata = try JSONDecoder().decode(RunMetadata.self, from: data)
 
-        guard let runStart = ISO8601DateFormatter().date(from: metadata.modelInitUTC) else {
+        guard let runStart = RadarTimeParser.parseInternetDateTime(metadata.modelInitUTC) else {
             throw ProviderError.decoding("HRRR run time was not a valid date.")
         }
 
@@ -72,12 +72,19 @@ struct HRRRForecastRadarProvider {
         }
     }
 
-    private static func runStamp(for date: Date) -> String {
+    private static let runStampLock = NSLock()
+    private static let runStampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyyMMddHHmm"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func runStamp(for date: Date) -> String {
+        runStampLock.withLock {
+            runStampFormatter.string(from: date)
+        }
     }
 }
 

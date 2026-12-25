@@ -2,8 +2,14 @@ import SwiftUI
 
 struct RadarPlaybackControls: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var playback: RadarPlaybackState
-    var loadingProgress: Double = 1
+    @State private var playToggleFeedback = 0
+    @State private var jumpToLiveFeedback = 0
+
+    private var loadingProgress: Double {
+        playback.prefetchProgress
+    }
 
     private var isPreparing: Bool {
         loadingProgress < 1 && playback.frames.count > 1
@@ -17,16 +23,16 @@ struct RadarPlaybackControls: View {
         playback.selectedFrame?.kind == .forecast
     }
 
-    private var ageLabel: String {
+    private func ageLabel(at now: Date) -> String {
         guard let frame = playback.selectedFrame else { return "No radar loaded" }
 
         switch frame.kind {
         case .observed:
-            let minutes = Int(Date().timeIntervalSince(frame.timestamp) / 60)
+            let minutes = Int(now.timeIntervalSince(frame.timestamp) / 60)
             return minutes < 3 ? "Just now" : "\(Self.duration(minutes: minutes)) ago"
 
         case .forecast:
-            let minutes = Int(frame.timestamp.timeIntervalSince(Date()) / 60)
+            let minutes = Int(frame.timestamp.timeIntervalSince(now) / 60)
             return minutes <= 0 ? "Model forecast" : "Model forecast · in \(Self.duration(minutes: minutes))"
         }
     }
@@ -51,13 +57,15 @@ struct RadarPlaybackControls: View {
                     Text(playback.selectedFrame.map { WeatherFormatters.hour($0.timestamp) } ?? "—")
                         .font(.title2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(WeatherTheme.primaryText)
-                        .contentTransition(.numericText())
-                        .animation(.snappy(duration: 0.2), value: playback.selectedIndex)
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: playback.selectedIndex)
 
-                    Text(ageLabel)
-                        .font(.footnote)
-                        .foregroundStyle(WeatherTheme.secondaryText)
-                        .lineLimit(1)
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text(ageLabel(at: context.date))
+                            .font(.footnote)
+                            .foregroundStyle(WeatherTheme.secondaryText)
+                            .lineLimit(1)
+                    }
                 }
                 .accessibilityElement(children: .combine)
 
@@ -66,7 +74,7 @@ struct RadarPlaybackControls: View {
                 statusChip
             }
 
-            VStack(spacing: 6) {
+            VStack(spacing: 2) {
                 RadarTimeline(playback: playback)
 
                 if let first = playback.frames.first, let last = playback.frames.last {
@@ -93,11 +101,12 @@ struct RadarPlaybackControls: View {
     private var playButton: some View {
         Button {
             playback.togglePlayback()
+            playToggleFeedback += 1
         } label: {
             Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(.white)
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .frame(width: 48, height: 48)
                 .background(
                     playbackDisabled
@@ -109,6 +118,7 @@ struct RadarPlaybackControls: View {
         }
         .buttonStyle(.plain)
         .disabled(playbackDisabled)
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: playToggleFeedback)
         .accessibilityLabel(playback.isPlaying ? "Pause radar" : "Play radar")
         .accessibilityHint(
             reduceMotion && playback.frames.count > 1
@@ -128,7 +138,7 @@ struct RadarPlaybackControls: View {
                     Text(
                         playback.isPlaying && !playback.isNextFrameReady
                             ? "Buffering"
-                            : "Loading \(Int(loadingProgress * 100))%"
+                            : "Loading \(Int((loadingProgress * 100).rounded()))%"
                     )
                     .monospacedDigit()
                 }
@@ -136,16 +146,39 @@ struct RadarPlaybackControls: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(WeatherTheme.divider, in: Capsule())
+                .accessibilityElement(children: .combine)
             } else if isShowingForecast {
-                chipLabel("Forecast", dot: Color(red: 0.55, green: 0.36, blue: 0.96))
+                jumpToLiveChip("Forecast", dot: Color(red: 0.55, green: 0.36, blue: 0.96))
             } else if isLatestObserved {
                 chipLabel("Live", dot: Color(red: 0.2, green: 0.78, blue: 0.35))
+                    .accessibilityElement(children: .combine)
             } else if playback.selectedFrame != nil {
-                chipLabel("Past", dot: WeatherTheme.tertiaryText)
+                jumpToLiveChip("Past", dot: WeatherTheme.tertiaryText)
             }
         }
         .font(.caption.weight(.semibold))
-        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func jumpToLiveChip(_ title: String, dot: Color) -> some View {
+        if let liveIndex = playback.latestObservedIndex {
+            Button {
+                playback.isPlaying = false
+                playback.select(index: liveIndex)
+                jumpToLiveFeedback += 1
+            } label: {
+                chipLabel(title, dot: dot)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: jumpToLiveFeedback)
+            .accessibilityLabel(title)
+            .accessibilityHint("Jump to latest radar")
+        } else {
+            chipLabel(title, dot: dot)
+                .accessibilityElement(children: .combine)
+        }
     }
 
     private func chipLabel(_ title: String, dot: Color) -> some View {
@@ -153,6 +186,7 @@ struct RadarPlaybackControls: View {
             Circle()
                 .fill(dot)
                 .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
             Text(title)
                 .foregroundStyle(WeatherTheme.primaryText)
         }
@@ -170,58 +204,79 @@ struct RadarPlaybackControls: View {
         .overlay {
             if playback.firstForecastIndex != nil,
                let nowIndex = playback.latestObservedIndex,
-               playback.frames.count > 1 {
+               playback.frames.count > 1,
+               !dynamicTypeSize.isAccessibilitySize {
                 GeometryReader { proxy in
-                    let fraction = CGFloat(nowIndex) / CGFloat(playback.frames.count - 1)
-                    let x = RadarTimeline.inset + fraction * (proxy.size.width - RadarTimeline.inset * 2)
+                    let x = RadarTimeline.positionX(
+                        for: nowIndex,
+                        count: playback.frames.count,
+                        totalWidth: proxy.size.width
+                    )
+                    let edgeClearance: CGFloat = dynamicTypeSize >= .xLarge ? 92 : 68
 
-                    Text("Now")
-                        .fontWeight(.semibold)
-                        .foregroundStyle(WeatherTheme.accent)
-                        .fixedSize()
-                        .position(x: x, y: proxy.size.height / 2)
+                    if x >= edgeClearance && x <= proxy.size.width - edgeClearance {
+                        Text("Now")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(WeatherTheme.accent)
+                            .fixedSize()
+                            .position(x: x, y: proxy.size.height / 2)
+                    }
                 }
             }
         }
     }
 }
 
-/// Segmented scrubber: one tick per frame. Played frames fill with the accent,
-/// forecast frames use a violet tint, and frames still downloading stay faint.
+/// Segmented scrubber: one tick per frame. Played frames fill solidly with the accent
+/// (or violet for forecast frames) up to the thumb so track fill and knob position stay
+/// aligned, while future frames remain faint.
 private struct RadarTimeline: View {
     static let inset: CGFloat = 10
+    static let segmentSpacing: CGFloat = 3
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var playback: RadarPlaybackState
     @State private var isScrubbing = false
 
     private static let forecastTint = Color(red: 0.55, green: 0.36, blue: 0.96)
 
+    static func positionX(for index: Int, count: Int, totalWidth: CGFloat) -> CGFloat {
+        let trackWidth = max(0, totalWidth - inset * 2)
+        guard count > 1, trackWidth > 0 else { return inset }
+        let clampedIndex = min(max(index, 0), count - 1)
+        let totalSpacing = segmentSpacing * CGFloat(count - 1)
+        let segmentWidth = max(0, (trackWidth - totalSpacing) / CGFloat(count))
+        return inset + CGFloat(clampedIndex) * (segmentWidth + segmentSpacing) + segmentWidth / 2
+    }
+
+    private var activeTint: Color {
+        playback.selectedFrame?.kind == .forecast ? Self.forecastTint : WeatherTheme.accent
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let count = playback.frames.count
-            let width = proxy.size.width - Self.inset * 2
-            let thumbX = count > 1
-                ? Self.inset + CGFloat(playback.selectedIndex) / CGFloat(count - 1) * width
-                : Self.inset
+            let totalWidth = proxy.size.width
+            let thumbX = Self.positionX(for: playback.selectedIndex, count: count, totalWidth: totalWidth)
 
             ZStack(alignment: .leading) {
                 if count > 1 {
-                    HStack(spacing: 3) {
+                    HStack(spacing: Self.segmentSpacing) {
                         ForEach(Array(playback.frames.enumerated()), id: \.element.id) { index, frame in
                             Capsule()
                                 .fill(tickColor(index: index, frame: frame))
                                 .frame(height: 6)
                         }
                     }
-                    .padding(.horizontal, Self.inset - 2)
-                    .animation(.easeOut(duration: 0.2), value: playback.readyFrameIDs)
+                    .padding(.horizontal, Self.inset)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: playback.readyFrameIDs)
 
                     if let nowIndex = playback.latestObservedIndex, playback.firstForecastIndex != nil {
                         Capsule()
                             .fill(WeatherTheme.accent)
                             .frame(width: 2, height: 18)
                             .position(
-                                x: Self.inset + CGFloat(nowIndex) / CGFloat(count - 1) * width,
+                                x: Self.positionX(for: nowIndex, count: count, totalWidth: totalWidth),
                                 y: proxy.size.height / 2
                             )
                     }
@@ -229,10 +284,10 @@ private struct RadarTimeline: View {
                     Circle()
                         .fill(.white)
                         .frame(width: isScrubbing ? 26 : 22, height: isScrubbing ? 26 : 22)
-                        .overlay(Circle().strokeBorder(WeatherTheme.accent, lineWidth: 3))
+                        .overlay(Circle().strokeBorder(activeTint, lineWidth: 3))
                         .shadow(color: WeatherTheme.primaryText.opacity(0.25), radius: 4, y: 1)
                         .position(x: thumbX, y: proxy.size.height / 2)
-                        .animation(.snappy(duration: 0.18), value: isScrubbing)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isScrubbing)
                 } else {
                     Capsule()
                         .fill(WeatherTheme.divider)
@@ -245,18 +300,24 @@ private struct RadarTimeline: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        guard count > 1 else { return }
+                        let width = totalWidth - Self.inset * 2
+                        guard count > 1, width > 0 else { return }
+                        let firstX = Self.positionX(for: 0, count: count, totalWidth: totalWidth)
+                        let lastX = Self.positionX(for: count - 1, count: count, totalWidth: totalWidth)
+                        let span = lastX - firstX
+                        guard span > 0 else { return }
+
                         if !isScrubbing {
                             isScrubbing = true
                             playback.isPlaying = false
                         }
-                        let fraction = min(max((value.location.x - Self.inset) / width, 0), 1)
+                        let fraction = min(max((value.location.x - firstX) / span, 0), 1)
                         playback.select(index: Int((fraction * CGFloat(count - 1)).rounded()))
                     }
                     .onEnded { _ in isScrubbing = false }
             )
         }
-        .frame(height: 30)
+        .frame(height: 44)
         .sensoryFeedback(.selection, trigger: playback.selectedIndex) { _, _ in isScrubbing }
         .accessibilityElement()
         .accessibilityLabel("Radar time")
@@ -271,13 +332,14 @@ private struct RadarTimeline: View {
     }
 
     private func tickColor(index: Int, frame: RadarFrame) -> Color {
-        let isReady = playback.readyFrameIDs.contains(frame.id)
         let base = frame.kind == .forecast ? Self.forecastTint : WeatherTheme.accent
 
         if index <= playback.selectedIndex {
-            return base.opacity(isReady ? 1 : 0.45)
+            return base
         }
-        return base.opacity(isReady ? 0.28 : 0.1)
+
+        let isReady = playback.readyFrameIDs.contains(frame.id)
+        return base.opacity(isReady ? 0.30 : 0.14)
     }
 }
 

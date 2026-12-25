@@ -165,6 +165,63 @@ final class RadarTileSmoothingTests: XCTestCase {
         XCTAssertEqual(image.height, 512)
     }
 
+    func testWMSSmoothedImageReturnsCGImageDirectly() throws {
+        let source = try RadarTestImages.make(width: 86, height: 86) { _, _ in (0, 200, 0, 255) }
+        let data = try XCTUnwrap(RadarTileSmoother.pngData(source))
+
+        let unsmoothed = try XCTUnwrap(
+            RadarWMSTileOverlay.smoothedImage(
+                from: data,
+                request: RadarWMSTileOverlay.TileRequest(outputPixels: 86, workingPixels: 86, smoothing: nil)
+            )
+        )
+        XCTAssertEqual(unsmoothed.width, 86)
+        XCTAssertEqual(unsmoothed.height, 86)
+
+        let smoothed = try XCTUnwrap(
+            RadarWMSTileOverlay.smoothedImage(
+                from: data,
+                request: RadarWMSTileOverlay.TileRequest(
+                    outputPixels: 512,
+                    workingPixels: 64,
+                    smoothing: RadarTileSmoother.Plan(sigma: 3, margin: 11)
+                )
+            )
+        )
+        XCTAssertEqual(smoothed.width, 512)
+        XCTAssertEqual(smoothed.height, 512)
+    }
+
+    func testTileLoadCoalescerDeduplicatesConcurrentLoads() async throws {
+        let coalescer = RadarTileLoadCoalescer()
+        let key = "coalesce-test-\(UUID().uuidString)"
+        let expected = try RadarTestImages.make(width: 4, height: 4) { _, _ in (0, 200, 0, 255) }
+
+        actor Counter {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        let counter = Counter()
+
+        async let first = coalescer.image(forKey: key) {
+            await counter.increment()
+            try await Task.sleep(for: .milliseconds(40))
+            return expected
+        }
+        async let second = coalescer.image(forKey: key) {
+            await counter.increment()
+            try await Task.sleep(for: .milliseconds(40))
+            return expected
+        }
+
+        let (firstImage, secondImage) = try await (first, second)
+        let loadCount = await counter.count
+
+        XCTAssertEqual(firstImage?.width, 4)
+        XCTAssertEqual(secondImage?.width, 4)
+        XCTAssertEqual(loadCount, 1)
+    }
+
     private func queryItems(of url: URL) throws -> [String: String] {
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
         return Dictionary(

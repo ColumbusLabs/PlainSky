@@ -5,6 +5,123 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+extension URLSession {
+    /// Dedicated session for radar tile imagery: bypasses URLCache (tiles are cached as
+    /// decoded `CGImage`s in `RadarTileImageCache`) and uses a concurrent delegate queue so
+    /// tile downloads never stall NWS JSON responses or evict NWS cache entries.
+    static let radar: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpMaximumConnectionsPerHost = 12
+        let queue = OperationQueue()
+        queue.name = "com.columbuslabs.plainsky.radar.urlsession"
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 12
+        return URLSession(configuration: configuration, delegate: nil, delegateQueue: queue)
+    }()
+}
+
+/// Single shared bounded cache of decoded, ready-to-draw radar tiles (`CGImage`) shared across
+/// `RadarFramesRenderer`, `RadarWMSTileOverlay`, and `ForecastRadarTileOverlay`.
+enum RadarTileImageCache {
+    static let shared: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(forKey key: String) -> CGImage? {
+        shared.object(forKey: key as NSString)
+    }
+
+    static func store(_ image: CGImage, forKey key: String) {
+        shared.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+    }
+}
+
+/// Coalesces concurrent in-flight tile fetches by cache key so overlapping draw and prefetch
+/// calls share one network request and one smoothing pass.
+actor RadarTileLoadCoalescer {
+    static let shared = RadarTileLoadCoalescer()
+
+    private final class Entry {
+        let id = UUID()
+        let task: Task<CGImage?, Error>
+        var waiters: Set<UUID> = []
+
+        init(task: Task<CGImage?, Error>) {
+            self.task = task
+        }
+    }
+
+    private var inFlight: [String: Entry] = [:]
+
+    func image(
+        forKey key: String,
+        loader: @escaping @Sendable () async throws -> CGImage?
+    ) async throws -> CGImage? {
+        if let cached = RadarTileImageCache.image(forKey: key) {
+            return cached
+        }
+
+        let entry: Entry
+        if let existing = inFlight[key] {
+            entry = existing
+        } else {
+            let task = Task.detached(priority: .utility) {
+                try await loader()
+            }
+            entry = Entry(task: task)
+            inFlight[key] = entry
+        }
+
+        let waiterID = UUID()
+        let entryID = entry.id
+        entry.waiters.insert(waiterID)
+
+        return try await withTaskCancellationHandler {
+            defer {
+                finishWaiter(forKey: key, entryID: entryID, waiterID: waiterID, cancelIfEmpty: false)
+            }
+            let image = try await entry.task.value
+            if let image {
+                RadarTileImageCache.store(image, forKey: key)
+            }
+            return image
+        } onCancel: {
+            Task {
+                await self.finishWaiter(
+                    forKey: key,
+                    entryID: entryID,
+                    waiterID: waiterID,
+                    cancelIfEmpty: true
+                )
+            }
+        }
+    }
+
+    private func finishWaiter(
+        forKey key: String,
+        entryID: UUID,
+        waiterID: UUID,
+        cancelIfEmpty: Bool
+    ) {
+        guard let current = inFlight[key],
+              current.id == entryID,
+              current.waiters.remove(waiterID) != nil else {
+            return
+        }
+
+        if current.waiters.isEmpty {
+            inFlight[key] = nil
+            if cancelIfEmpty {
+                current.task.cancel()
+            }
+        }
+    }
+}
+
 /// Turns blocky nearest-neighbor radar imagery into the continuous surface familiar from
 /// broadcast radar. Source pixels are blurred by about half a radar cell so neighboring
 /// cells blend into each other, then scaled to the output size with bicubic interpolation so

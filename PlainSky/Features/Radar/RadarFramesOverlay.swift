@@ -28,13 +28,6 @@ final class RadarFramesRenderer: MKOverlayRenderer {
     private var pendingLoads: Set<String> = []
     private var lastDrawnZoom: Int?
 
-    /// Decoded tiles, keyed by frame and tile path; the loaders keep the encoded data.
-    private let imageCache: NSCache<NSString, CGImage> = {
-        let cache = NSCache<NSString, CGImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        return cache
-    }()
-
     /// The zoom level MapKit last drew at, so prefetching can target it exactly.
     var lastRequestedZoom: Int? {
         lock.withLock { lastDrawnZoom }
@@ -155,36 +148,23 @@ final class RadarFramesRenderer: MKOverlayRenderer {
         context.restoreGState()
     }
 
-    private static func cacheKey(for frame: RadarFrame, at path: MKTileOverlayPath) -> String {
-        "\(frame.id)|\(path.z)/\(path.x)/\(path.y)"
-    }
-
     private func image(for frame: RadarFrame, at path: MKTileOverlayPath) -> CGImage? {
-        let key = Self.cacheKey(for: frame, at: path) as NSString
-        if let image = imageCache.object(forKey: key) {
-            return image
-        }
-
-        guard let data = loader(for: frame).cachedTile(at: path),
-              let image = RadarTileSmoother.decode(data) else {
-            return nil
-        }
-
-        imageCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
-        return image
+        loader(for: frame).cachedImage(at: path)
     }
 
     private func load(_ frame: RadarFrame, at path: MKTileOverlayPath, thenRedrawing mapRect: MKMapRect) {
-        let key = Self.cacheKey(for: frame, at: path)
+        let loader = loader(for: frame)
+        let key = loader.cacheKey(for: path)
         let alreadyLoading = lock.withLock { !pendingLoads.insert(key).inserted }
         guard !alreadyLoading else { return }
 
-        loader(for: frame).prefetchTile(at: path) { [weak self] data, _ in
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let image = await loader.loadTileImage(at: path)
             guard let self else { return }
             self.lock.withLock { _ = self.pendingLoads.remove(key) }
-            guard data != nil else { return }
+            guard image != nil else { return }
 
-            DispatchQueue.main.async {
+            await MainActor.run {
                 self.setNeedsDisplay(mapRect)
             }
         }

@@ -9,13 +9,7 @@ final class RadarWMSTileOverlay: MKTileOverlay {
     let frame: RadarFrame
     let zoomRecorder = RequestedZoomRecorder()
 
-    /// Frames are fixed timestamps, so a tile never changes once fetched; NOAA sends no
-    /// cache headers, so tiles are kept here to make looping playback instant.
-    private static let tileCache: NSCache<NSURL, NSData> = {
-        let cache = NSCache<NSURL, NSData>()
-        cache.totalCostLimit = 48 * 1024 * 1024
-        return cache
-    }()
+    private let formattedTimestamp: String
 
     private static let maximumPixelScale: CGFloat = 2
 
@@ -28,6 +22,7 @@ final class RadarWMSTileOverlay: MKTileOverlay {
 
     init(frame: RadarFrame) {
         self.frame = frame
+        self.formattedTimestamp = RadarTimeParser.formatInternetDateTime(frame.timestamp)
         super.init(urlTemplate: nil)
 
         tileSize = CGSize(width: 256, height: 256)
@@ -100,9 +95,6 @@ final class RadarWMSTileOverlay: MKTileOverlay {
             resolvingAgainstBaseURL: false
         )!
 
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-
         components.queryItems = [
             URLQueryItem(name: "SERVICE", value: "WMS"),
             URLQueryItem(name: "VERSION", value: "1.1.1"),
@@ -120,10 +112,46 @@ final class RadarWMSTileOverlay: MKTileOverlay {
             URLQueryItem(name: "HEIGHT", value: String(request.requestedPixels)),
             URLQueryItem(name: "INTERPOLATIONS", value: "bilinear"),
             URLQueryItem(name: "TILED", value: "TRUE"),
-            URLQueryItem(name: "TIME", value: formatter.string(from: frame.timestamp))
+            URLQueryItem(name: "TIME", value: formattedTimestamp)
         ]
 
         return components.url ?? frame.serviceURL
+    }
+
+    func cacheKey(for path: MKTileOverlayPath) -> String {
+        let pixelScale = Int(min(max(path.contentScaleFactor, 1), Self.maximumPixelScale))
+        return "\(frame.id)|\(path.z)/\(path.x)/\(path.y)@\(pixelScale)"
+    }
+
+    func cachedImage(at path: MKTileOverlayPath) -> CGImage? {
+        RadarTileImageCache.image(forKey: cacheKey(for: path))
+    }
+
+    func loadTileImage(at path: MKTileOverlayPath) async -> CGImage? {
+        let key = cacheKey(for: path)
+        if let cached = RadarTileImageCache.image(forKey: key) {
+            return cached
+        }
+
+        let tileRequest = tileRequest(for: path)
+        let url = url(forTilePath: path, request: tileRequest)
+
+        return try? await RadarTileLoadCoalescer.shared.image(forKey: key) {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            request.setValue(
+                "PlainSky/0.1 (https://github.com/ColumbusLabs/PlainSky)",
+                forHTTPHeaderField: "User-Agent"
+            )
+
+            let (data, response) = try await URLSession.radar.data(for: request)
+            guard let response = response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode),
+                  let image = Self.smoothedImage(from: data, request: tileRequest) else {
+                throw ProviderError.invalidResponse
+            }
+            return image
+        }
     }
 
     override func loadTile(
@@ -135,7 +163,7 @@ final class RadarWMSTileOverlay: MKTileOverlay {
     }
 
     func cachedTile(at path: MKTileOverlayPath) -> Data? {
-        Self.tileCache.object(forKey: url(forTilePath: path) as NSURL) as Data?
+        cachedImage(at: path).flatMap(RadarTileSmoother.pngData)
     }
 
     /// Same as `loadTile` but without recording the zoom, for prefetch requests.
@@ -143,34 +171,27 @@ final class RadarWMSTileOverlay: MKTileOverlay {
         at path: MKTileOverlayPath,
         result: @escaping (Data?, Error?) -> Void
     ) {
-        let tileRequest = tileRequest(for: path)
-        let url = url(forTilePath: path, request: tileRequest)
-
-        if let cached = Self.tileCache.object(forKey: url as NSURL) {
-            result(cached as Data, nil)
-            return
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        request.setValue(
-            "PlainSky/0.1 (https://github.com/ColumbusLabs/PlainSky)",
-            forHTTPHeaderField: "User-Agent"
-        )
-
-        URLSession.weather.dataTask(with: request) { data, response, error in
-            guard let data,
-                  let response = response as? HTTPURLResponse,
-                  (200..<300).contains(response.statusCode),
-                  let tile = Self.smoothedTile(from: data, request: tileRequest) else {
-                result(nil, error ?? ProviderError.invalidResponse)
+        Task.detached(priority: .utility) {
+            guard let image = await self.loadTileImage(at: path),
+                  let data = RadarTileSmoother.pngData(image) else {
+                result(nil, ProviderError.invalidResponse)
                 return
             }
-
-            Self.tileCache.setObject(tile as NSData, forKey: url as NSURL, cost: tile.count)
-            result(tile, nil)
+            result(data, nil)
         }
-        .resume()
+    }
+
+    /// The decoded, smoothed tile ready for drawing without PNG re-encoding.
+    static func smoothedImage(from data: Data, request: TileRequest) -> CGImage? {
+        guard let image = RadarTileSmoother.decode(data) else { return nil }
+        guard let smoothing = request.smoothing else { return image }
+
+        return RadarTileSmoother.smooth(
+            CIImage(cgImage: image),
+            margin: smoothing.margin,
+            sigma: smoothing.sigma,
+            outputPixels: request.outputPixels
+        )
     }
 
     /// The image MapKit should draw for a server response, or the response itself when the

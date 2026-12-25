@@ -1,6 +1,40 @@
 import Foundation
 
 enum RadarTimeParser {
+    private static let formatterLock = NSLock()
+
+    private static let fractionalFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static let standardFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static let durationRegex: NSRegularExpression = {
+        let pattern = #"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$"#
+        return try! NSRegularExpression(pattern: pattern)
+    }()
+
+    static func formatInternetDateTime(_ date: Date) -> String {
+        formatterLock.withLock {
+            standardFormatter.string(from: date)
+        }
+    }
+
+    static func parseInternetDateTime(_ string: String) -> Date? {
+        formatterLock.withLock {
+            if let date = fractionalFormatter.date(from: string) {
+                return date
+            }
+            return standardFormatter.date(from: string)
+        }
+    }
+
     static func frameTimes(from capabilitiesData: Data) throws -> [Date] {
         let delegate = WMSCapabilitiesTimeDelegate()
         let parser = XMLParser(data: capabilitiesData)
@@ -65,25 +99,14 @@ enum RadarTimeParser {
     }
 
     private static func date(_ string: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: string) {
-            return date
-        }
-
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: string)
+        parseInternetDateTime(string)
     }
 
     private static func duration(_ string: String) -> TimeInterval? {
-        let pattern = #"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$"#
-
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(
-                in: string,
-                range: NSRange(string.startIndex..., in: string)
-              ) else {
+        guard let match = durationRegex.firstMatch(
+            in: string,
+            range: NSRange(string.startIndex..., in: string)
+        ) else {
             return nil
         }
 

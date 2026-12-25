@@ -22,6 +22,8 @@ final class RadarPlaybackState {
     var isPlaying = false
     /// Frames whose on-screen tiles are already downloaded and can be shown without a gap.
     var readyFrameIDs: Set<String> = []
+    /// Overall prefetch progress (0...1) for the current viewport across loaded frames.
+    var prefetchProgress: Double = 0
 
     var nextIndex: Int {
         frames.isEmpty ? 0 : (selectedIndex + 1) % frames.count
@@ -71,6 +73,11 @@ final class RadarPlaybackState {
     func replaceFrames(_ newFrames: [RadarFrame]) {
         frames = newFrames.sorted { $0.timestamp < $1.timestamp }
         selectedIndex = latestObservedIndex ?? max(0, frames.count - 1)
+
+        if frames.isEmpty {
+            readyFrameIDs = []
+            prefetchProgress = 0
+        }
 
         if frames.count < 2 {
             isPlaying = false

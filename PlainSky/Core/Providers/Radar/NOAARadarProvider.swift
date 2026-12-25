@@ -5,24 +5,68 @@ import Foundation
 final class RadarCapabilitiesCache: @unchecked Sendable {
     static let shared = RadarCapabilitiesCache()
 
+    private enum LookupResult {
+        case cached([Date])
+        case joined(Task<[Date], Error>)
+        case started(Task<[Date], Error>)
+    }
+
     private let lifetime: TimeInterval = 90
     private let lock = NSLock()
     private var entries: [URL: (times: [Date], storedAt: Date)] = [:]
+    private var inFlight: [URL: Task<[Date], Error>] = [:]
 
     func times(for url: URL, now: Date = Date()) -> [Date]? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard let entry = entries[url], now.timeIntervalSince(entry.storedAt) < lifetime else {
-            return nil
+        lock.withLock {
+            guard let entry = entries[url], now.timeIntervalSince(entry.storedAt) < lifetime else {
+                return nil
+            }
+            return entry.times
         }
-        return entry.times
     }
 
     func store(_ times: [Date], for url: URL, now: Date = Date()) {
-        lock.lock()
-        entries[url] = (times, now)
-        lock.unlock()
+        lock.withLock {
+            entries[url] = (times, now)
+        }
+    }
+
+    /// Returns cached scan times if fresh, or coalesces concurrent downloads for `url` into
+    /// a single in-flight fetch.
+    func times(
+        for url: URL,
+        now: Date = Date(),
+        fetch: @escaping @Sendable () async throws -> [Date]
+    ) async throws -> [Date] {
+        let lookup: LookupResult = lock.withLock {
+            if let entry = entries[url], now.timeIntervalSince(entry.storedAt) < lifetime {
+                return .cached(entry.times)
+            }
+            if let existing = inFlight[url] {
+                return .joined(existing)
+            }
+            let task = Task<[Date], Error> {
+                try await fetch()
+            }
+            inFlight[url] = task
+            return .started(task)
+        }
+
+        switch lookup {
+        case let .cached(times):
+            return times
+        case let .joined(task):
+            return try await task.value
+        case let .started(task):
+            defer {
+                lock.withLock {
+                    inFlight[url] = nil
+                }
+            }
+            let times = try await task.value
+            store(times, for: url)
+            return times
+        }
     }
 }
 
@@ -75,12 +119,9 @@ struct NOAARadarProvider: RadarProviding {
             throw RadarProviderError.noFrameTimes
         }
 
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-
         return recent.map { timestamp in
             RadarFrame(
-                id: "\(configuration.layerName)-\(formatter.string(from: timestamp))",
+                id: "\(configuration.layerName)-\(RadarTimeParser.formatInternetDateTime(timestamp))",
                 timestamp: timestamp,
                 serviceURL: configuration.serviceURL,
                 layerName: configuration.layerName
@@ -89,22 +130,25 @@ struct NOAARadarProvider: RadarProviding {
     }
 
     private func frameTimes(from capabilitiesURL: URL) async throws -> [Date] {
-        if let cached = capabilitiesCache?.times(for: capabilitiesURL) {
-            return cached
+        let httpClient = self.httpClient
+        let fetch: @Sendable () async throws -> [Date] = {
+            var request = URLRequest(url: capabilitiesURL)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            request.setValue(
+                "PlainSky/0.1 (https://github.com/ColumbusLabs/PlainSky)",
+                forHTTPHeaderField: "User-Agent"
+            )
+
+            let (data, _) = try await httpClient.data(for: request)
+            return try RadarTimeParser.frameTimes(from: data)
         }
 
-        var request = URLRequest(url: capabilitiesURL)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 20
-        request.setValue(
-            "PlainSky/0.1 (https://github.com/ColumbusLabs/PlainSky)",
-            forHTTPHeaderField: "User-Agent"
-        )
+        if let capabilitiesCache {
+            return try await capabilitiesCache.times(for: capabilitiesURL, fetch: fetch)
+        }
 
-        let (data, _) = try await httpClient.data(for: request)
-        let times = try RadarTimeParser.frameTimes(from: data)
-        capabilitiesCache?.store(times, for: capabilitiesURL)
-        return times
+        return try await fetch()
     }
 
     /// Spreads playback across the whole history window and always keeps the newest frame.

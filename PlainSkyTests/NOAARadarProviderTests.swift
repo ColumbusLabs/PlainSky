@@ -160,6 +160,36 @@ final class NOAARadarProviderTests: XCTestCase {
         XCTAssertEqual(query["BBOX"]?.split(separator: ",").count, 4)
     }
 
+    func testCapabilitiesCacheCoalescesConcurrentFetches() async throws {
+        let cache = RadarCapabilitiesCache()
+        let url = try XCTUnwrap(URL(string: "https://example.com/geoserver/conus/ows"))
+        let expected = [Date(timeIntervalSinceReferenceDate: 800_000_000)]
+
+        actor Counter {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        let counter = Counter()
+
+        async let first = cache.times(for: url) {
+            await counter.increment()
+            try await Task.sleep(for: .milliseconds(40))
+            return expected
+        }
+        async let second = cache.times(for: url) {
+            await counter.increment()
+            try await Task.sleep(for: .milliseconds(40))
+            return expected
+        }
+
+        let (firstResult, secondResult) = try await (first, second)
+        let fetchCount = await counter.count
+
+        XCTAssertEqual(firstResult, expected)
+        XCTAssertEqual(secondResult, expected)
+        XCTAssertEqual(fetchCount, 1)
+    }
+
     func testProviderRejectsLocationOutsideConfiguredNOAAMosaics() async {
         let provider = NOAARadarProvider(
             httpClient: RadarCapturingHTTPClient(data: Data())
@@ -189,9 +219,7 @@ private final class RadarCapturingHTTPClient: HTTPClient, @unchecked Sendable {
     private var lastRequestStorage: URLRequest?
 
     var lastRequest: URLRequest? {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastRequestStorage
+        lock.withLock { lastRequestStorage }
     }
 
     init(data: Data) {
@@ -199,9 +227,9 @@ private final class RadarCapturingHTTPClient: HTTPClient, @unchecked Sendable {
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        lock.lock()
-        lastRequestStorage = request
-        lock.unlock()
+        lock.withLock {
+            lastRequestStorage = request
+        }
 
         let response = HTTPURLResponse(
             url: request.url!,

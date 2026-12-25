@@ -7,6 +7,7 @@ struct RadarMapView: UIViewRepresentable {
     let selectedFrameID: String?
     let recenterToken: Int
     var isInteractive = true
+    var isActive = true
     var regionMeters: CLLocationDistance = 180_000
     var legalInsets: UIEdgeInsets = .zero
     var onPrefetchUpdate: ((RadarPrefetchUpdate) -> Void)?
@@ -46,6 +47,7 @@ struct RadarMapView: UIViewRepresentable {
         }
 
         context.coordinator.onPrefetchUpdate = onPrefetchUpdate
+        context.coordinator.updateActive(isActive, on: mapView)
         context.coordinator.updateLocation(
             location,
             recenterToken: recenterToken,
@@ -86,6 +88,23 @@ struct RadarMapView: UIViewRepresentable {
         private var prefetchTask: Task<Void, Never>?
         private var regionPrefetchWork: DispatchWorkItem?
         private var lastKnownZoom: Int?
+        private var isActive = true
+        private var needsPrefetchOnActivate = false
+
+        func updateActive(_ active: Bool, on mapView: MKMapView) {
+            guard active != isActive else { return }
+            isActive = active
+
+            if !active {
+                if prefetchTask != nil || regionPrefetchWork != nil {
+                    needsPrefetchOnActivate = true
+                }
+                cancelPrefetch()
+            } else if needsPrefetchOnActivate, frames.count > 1 {
+                needsPrefetchOnActivate = false
+                requestPrefetch(on: mapView)
+            }
+        }
 
         func updateLocation(
             _ location: WeatherLocation,
@@ -130,10 +149,14 @@ struct RadarMapView: UIViewRepresentable {
             selectedFrameID: String?,
             on mapView: MKMapView
         ) {
-            if frames.map(\.id) != self.frames.map(\.id) {
+            if frames != self.frames {
                 self.frames = frames
                 renderer.retainLoaders(for: frames)
-                requestPrefetch(on: mapView)
+                if isActive {
+                    requestPrefetch(on: mapView)
+                } else {
+                    needsPrefetchOnActivate = frames.count > 1
+                }
 
                 if let displayedFrameID, !frames.contains(where: { $0.id == displayedFrameID }) {
                     show(frameID: nil, on: mapView)
@@ -146,7 +169,9 @@ struct RadarMapView: UIViewRepresentable {
 
         func cancelPrefetch() {
             prefetchTask?.cancel()
+            prefetchTask = nil
             regionPrefetchWork?.cancel()
+            regionPrefetchWork = nil
         }
 
         /// Frames swap by redrawing the one overlay in place, so the map never shows two
@@ -162,9 +187,14 @@ struct RadarMapView: UIViewRepresentable {
         /// Debounced so MapKit has requested tiles for the visible frame first, which tells
         /// prefetching exactly which zoom level to load.
         private func requestPrefetch(on mapView: MKMapView) {
+            guard isActive else {
+                needsPrefetchOnActivate = frames.count > 1
+                return
+            }
+
             regionPrefetchWork?.cancel()
             let work = DispatchWorkItem { [weak self, weak mapView] in
-                guard let self, let mapView else { return }
+                guard let self, let mapView, self.isActive else { return }
                 self.schedulePrefetch(on: mapView)
             }
             regionPrefetchWork = work
@@ -173,12 +203,18 @@ struct RadarMapView: UIViewRepresentable {
 
         private func schedulePrefetch(on mapView: MKMapView) {
             prefetchTask?.cancel()
+            prefetchTask = nil
+
+            guard isActive else {
+                needsPrefetchOnActivate = frames.count > 1
+                return
+            }
 
             if let zoom = renderer.lastRequestedZoom {
                 lastKnownZoom = zoom
             }
 
-            let frames = Self.playbackOrder(self.frames, after: displayedFrameID)
+            let frames = Self.playbackOrder(self.frames, startingAt: displayedFrameID)
             let tiles = Self.visibleTilePaths(for: mapView, knownZoom: lastKnownZoom)
 
             guard frames.count > 1, !tiles.primary.isEmpty else {
@@ -189,29 +225,65 @@ struct RadarMapView: UIViewRepresentable {
             let overlays = Dictionary(uniqueKeysWithValues: frames.map {
                 ($0.id, renderer.loader(for: $0))
             })
-            let primaryJobs = frames.flatMap { frame in
-                tiles.primary.map { PrefetchJob(frameID: frame.id, path: $0, gatesReadiness: true) }
-            }
-            let secondaryJobs = frames.flatMap { frame in
-                tiles.secondary.map { PrefetchJob(frameID: frame.id, path: $0, gatesReadiness: false) }
-            }
-            let jobs = primaryJobs + secondaryJobs
             let tilesPerFrame = tiles.primary.count
+            let totalPrimary = frames.count * tilesPerFrame
 
-            let initiallyReady: Set<String> = displayedFrameID.map { [$0] } ?? []
-            report(RadarPrefetchUpdate(progress: 0, readyFrameIDs: initiallyReady))
+            var initialReady = Set<String>()
+            var initialRemaining = Dictionary(uniqueKeysWithValues: frames.map { ($0.id, tilesPerFrame) })
+            var initialCompleted = 0
+            var primaryJobs: [PrefetchJob] = []
+            var secondaryJobs: [PrefetchJob] = []
+
+            for frame in frames {
+                guard let overlay = overlays[frame.id] else { continue }
+                for path in tiles.primary {
+                    if overlay.cachedImage(at: path) != nil {
+                        initialCompleted += 1
+                        initialRemaining[frame.id, default: 1] -= 1
+                    } else {
+                        primaryJobs.append(PrefetchJob(frameID: frame.id, path: path, gatesReadiness: true))
+                    }
+                }
+                if initialRemaining[frame.id, default: 0] <= 0 {
+                    initialReady.insert(frame.id)
+                }
+                for path in tiles.secondary where overlay.cachedImage(at: path) == nil {
+                    secondaryJobs.append(PrefetchJob(frameID: frame.id, path: path, gatesReadiness: false))
+                }
+            }
+
+            let jobs = primaryJobs + secondaryJobs
+            let initialProgress = totalPrimary > 0 ? Double(initialCompleted) / Double(totalPrimary) : 1
+
+            if primaryJobs.isEmpty {
+                report(RadarPrefetchUpdate(progress: 1, readyFrameIDs: Set(self.frames.map(\.id))))
+                guard !secondaryJobs.isEmpty else { return }
+            } else {
+                report(RadarPrefetchUpdate(progress: initialProgress, readyFrameIDs: initialReady))
+            }
+
+            let capturedReady = initialReady
+            let capturedRemaining = initialRemaining
+            let capturedCompleted = initialCompleted
 
             prefetchTask = Task { [weak self] in
-                var ready = initiallyReady
-                var remaining = Dictionary(uniqueKeysWithValues: frames.map { ($0.id, tilesPerFrame) })
-                var completedPrimary = 0
+                defer {
+                    self?.prefetchTask = nil
+                }
+
+                var ready = capturedReady
+                var remaining = capturedRemaining
+                var completedPrimary = capturedCompleted
 
                 await withTaskGroup(of: PrefetchJob.self) { group in
                     var iterator = jobs.makeIterator()
 
                     for _ in 0..<Self.maximumConcurrentTileLoads {
                         guard let job = iterator.next(), let overlay = overlays[job.frameID] else { break }
-                        group.addTask { await Self.load(job.path, from: overlay); return job }
+                        group.addTask {
+                            _ = await overlay.loadTileImage(at: job.path)
+                            return job
+                        }
                     }
 
                     while let finished = await group.next() {
@@ -224,46 +296,39 @@ struct RadarMapView: UIViewRepresentable {
                             completedPrimary += 1
                             remaining[finished.frameID, default: 1] -= 1
 
-                            if remaining[finished.frameID] == 0 {
+                            if remaining[finished.frameID, default: 0] <= 0 {
                                 ready.insert(finished.frameID)
                                 self?.report(RadarPrefetchUpdate(
-                                    progress: Double(completedPrimary) / Double(primaryJobs.count),
+                                    progress: Double(completedPrimary) / Double(totalPrimary),
                                     readyFrameIDs: ready
                                 ))
                             }
                         }
 
                         if let job = iterator.next(), let overlay = overlays[job.frameID] {
-                            group.addTask { await Self.load(job.path, from: overlay); return job }
+                            group.addTask {
+                                _ = await overlay.loadTileImage(at: job.path)
+                                return job
+                            }
                         }
                     }
                 }
             }
         }
 
-        /// Frames in the order playback will reach them, starting after the one on screen.
-        private static func playbackOrder(_ frames: [RadarFrame], after frameID: String?) -> [RadarFrame] {
+        /// Frames in load priority order: the currently visible frame first so on-screen
+        /// imagery renders immediately, followed by remaining frames in playback order.
+        private static func playbackOrder(_ frames: [RadarFrame], startingAt frameID: String?) -> [RadarFrame] {
             guard let frameID, let index = frames.firstIndex(where: { $0.id == frameID }) else {
                 return frames
             }
-            return Array(frames[(index + 1)...] + frames[...index])
+            return Array(frames[index...] + frames[..<index])
         }
 
         /// Deferred so updates never mutate SwiftUI state during `updateUIView`.
         private func report(_ update: RadarPrefetchUpdate) {
             DispatchQueue.main.async { [weak self] in
                 self?.onPrefetchUpdate?(update)
-            }
-        }
-
-        private nonisolated static func load(
-            _ path: MKTileOverlayPath,
-            from overlay: any RadarTileOverlay
-        ) async {
-            await withCheckedContinuation { continuation in
-                overlay.prefetchTile(at: path) { _, _ in
-                    continuation.resume()
-                }
             }
         }
 
@@ -317,7 +382,7 @@ struct RadarMapView: UIViewRepresentable {
         // MARK: MKMapViewDelegate
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-            guard frames.count > 1 else { return }
+            guard isActive, frames.count > 1 else { return }
             requestPrefetch(on: mapView)
         }
 

@@ -3,37 +3,39 @@ import SwiftUI
 
 struct RadarView: View {
     @Environment(WeatherStore.self) private var store
+    @Environment(AppRouter.self) private var router
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var playback = RadarPlaybackState()
     @State private var isLoadingRadar = false
     @State private var radarError: String?
     @State private var recenterToken = 0
+    @State private var recenterFeedback = 0
     @State private var headerHeight: CGFloat = 0
     @State private var controlsHeight: CGFloat = 0
-    @State private var prefetchProgress: Double = 0
 
     private let radarProvider = NOAARadarProvider(capabilitiesCache: .shared)
     private let forecastProvider = HRRRForecastRadarProvider()
 
+    private var isRadarActive: Bool {
+        scenePhase == .active && router.selectedTab == .radar
+    }
+
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                RadarMapView(
+                RadarMapLayer(
                     location: store.screenState.location,
-                    frames: playback.frames,
-                    selectedFrameID: playback.selectedFrame?.id,
+                    playback: playback,
                     recenterToken: recenterToken,
+                    isActive: isRadarActive,
                     legalInsets: UIEdgeInsets(
                         top: proxy.safeAreaInsets.top + headerHeight + 16,
                         left: 12,
                         bottom: proxy.safeAreaInsets.bottom + controlsHeight + 20,
                         right: 12
-                    ),
-                    onPrefetchUpdate: { update in
-                        prefetchProgress = update.progress
-                        playback.readyFrameIDs = update.readyFrameIDs
-                    }
+                    )
                 )
                 .ignoresSafeArea()
 
@@ -41,7 +43,11 @@ struct RadarView: View {
                     RadarHeader(
                         location: store.screenState.location,
                         isLoading: isLoadingRadar,
-                        onRecenter: { recenterToken += 1 },
+                        recenterFeedback: recenterFeedback,
+                        onRecenter: {
+                            recenterToken += 1
+                            recenterFeedback += 1
+                        },
                         onRefresh: {
                             Task { await loadRadar() }
                         }
@@ -61,14 +67,16 @@ struct RadarView: View {
                             RadarStatusCard(
                                 icon: "antenna.radiowaves.left.and.right",
                                 title: "Radar unavailable",
-                                message: radarError
+                                message: radarError,
+                                retryAction: {
+                                    Task { await loadRadar() }
+                                }
                             )
                         }
 
-                        RadarPlaybackControls(
-                            playback: playback,
-                            loadingProgress: prefetchProgress
-                        )
+                        if !playback.frames.isEmpty {
+                            RadarPlaybackControls(playback: playback)
+                        }
                     }
                     .onHeightChange { controlsHeight = $0 }
                 }
@@ -82,10 +90,10 @@ struct RadarView: View {
             recenterToken += 1
             await loadRadar()
         }
-        .task(id: playback.isPlaying) {
-            guard playback.isPlaying else { return }
+        .task(id: playback.isPlaying && isRadarActive) {
+            guard playback.isPlaying && isRadarActive else { return }
 
-            while playback.isPlaying && !Task.isCancelled {
+            while playback.isPlaying && isRadarActive && !Task.isCancelled {
                 let pause: Int
                 if playback.selectedIndex == playback.frames.count - 1 {
                     pause = 1_600
@@ -98,13 +106,18 @@ struct RadarView: View {
 
                 var buffered = 0
                 while !playback.isNextFrameReady && buffered < 2_500
-                        && playback.isPlaying && !Task.isCancelled {
+                        && playback.isPlaying && isRadarActive && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(100))
                     buffered += 100
                 }
 
-                guard playback.isPlaying && !Task.isCancelled else { break }
+                guard playback.isPlaying && isRadarActive && !Task.isCancelled else { break }
                 playback.advance()
+            }
+        }
+        .onChange(of: isRadarActive) { _, active in
+            if !active {
+                playback.isPlaying = false
             }
         }
         .onChange(of: reduceMotion) { _, enabled in
@@ -158,6 +171,31 @@ struct RadarView: View {
     }
 }
 
+/// Thin subview isolating `RadarMapView` so 600ms frame ticks only update the map overlay
+/// without re-evaluating `RadarView`'s `GeometryReader` or `RadarHeader`.
+private struct RadarMapLayer: View {
+    let location: WeatherLocation
+    let playback: RadarPlaybackState
+    let recenterToken: Int
+    let isActive: Bool
+    let legalInsets: UIEdgeInsets
+
+    var body: some View {
+        RadarMapView(
+            location: location,
+            frames: playback.frames,
+            selectedFrameID: playback.selectedFrame?.id,
+            recenterToken: recenterToken,
+            isActive: isActive,
+            legalInsets: legalInsets,
+            onPrefetchUpdate: { update in
+                playback.prefetchProgress = update.progress
+                playback.readyFrameIDs = update.readyFrameIDs
+            }
+        )
+    }
+}
+
 private struct HeightPreferenceKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
 
@@ -180,6 +218,7 @@ private extension View {
 private struct RadarHeader: View {
     let location: WeatherLocation
     let isLoading: Bool
+    let recenterFeedback: Int
     let onRecenter: () -> Void
     let onRefresh: () -> Void
 
@@ -238,6 +277,7 @@ private struct RadarHeader: View {
                 mapButton(action: onRecenter, label: "Recenter radar map") {
                     Image(systemName: "location.fill")
                 }
+                .sensoryFeedback(.selection, trigger: recenterFeedback)
             }
             .radarGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
@@ -260,14 +300,23 @@ private struct RadarHeader: View {
     }
 }
 
-extension View {
-    /// Floating map chrome: Liquid Glass where available, frosted material otherwise.
-    @ViewBuilder
-    func radarGlass<S: Shape>(in shape: S) -> some View {
+private struct RadarGlassModifier<S: Shape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let shape: S
+
+    func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            glassEffect(.regular, in: shape)
+            content.glassEffect(.regular, in: shape)
+        } else if reduceTransparency || contrast == .increased {
+            content.background {
+                shape
+                    .fill(Color(uiColor: .secondarySystemBackground))
+                    .overlay(shape.stroke(WeatherTheme.primaryText.opacity(0.22), lineWidth: 1))
+                    .shadow(color: WeatherTheme.shadow, radius: 12, y: 4)
+            }
         } else {
-            background {
+            content.background {
                 shape
                     .fill(.regularMaterial)
                     .overlay(shape.stroke(WeatherTheme.cardStroke, lineWidth: 1))
@@ -277,40 +326,61 @@ extension View {
     }
 }
 
+extension View {
+    /// Floating map chrome: Liquid Glass where available, frosted material otherwise.
+    func radarGlass<S: Shape>(in shape: S) -> some View {
+        modifier(RadarGlassModifier(shape: shape))
+    }
+}
+
 private struct RadarStatusCard: View {
     let icon: String?
     let title: String
     let message: String
+    var retryAction: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.title3)
-                        .foregroundStyle(WeatherTheme.accent)
-                } else {
-                    ProgressView()
-                        .tint(WeatherTheme.accent)
+            HStack(spacing: 12) {
+                Group {
+                    if let icon {
+                        Image(systemName: icon)
+                            .font(.title3)
+                            .foregroundStyle(WeatherTheme.accent)
+                            .accessibilityHidden(true)
+                    } else {
+                        ProgressView()
+                            .tint(WeatherTheme.accent)
+                    }
+                }
+                .frame(width: 28)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(WeatherTheme.primaryText)
+
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(WeatherTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(width: 28)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(WeatherTheme.primaryText)
-
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(WeatherTheme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .accessibilityElement(children: .combine)
 
             Spacer(minLength: 0)
+
+            if let retryAction {
+                Button("Retry", action: retryAction)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(WeatherTheme.accent, in: Capsule())
+                    .buttonStyle(.plain)
+            }
         }
         .padding(14)
         .radarGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 }
