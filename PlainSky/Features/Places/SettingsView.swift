@@ -10,10 +10,17 @@ struct SettingsView: View {
         )
     }
 
+    private var appearanceBinding: Binding<AppearanceMode> {
+        Binding(
+            get: { store.appearance },
+            set: { store.appearance = $0 }
+        )
+    }
+
     var body: some View {
         ZStack {
             // Same sky as Today so switching tabs feels continuous.
-            WeatherBackdrop(style: .current(for: store.screenState))
+            WeatherBackdrop(style: .current(for: store))
 
             ScrollView {
                 LazyVStack(spacing: WeatherTheme.sectionSpacing) {
@@ -23,6 +30,23 @@ struct SettingsView: View {
 
                     NotificationSettingsCard()
                         .padding(.top, 8)
+
+                    WeatherCard {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionHeader(title: "Appearance")
+
+                            Picker("Appearance", selection: appearanceBinding) {
+                                ForEach(AppearanceMode.allCases) { mode in
+                                    Text(mode.displayName).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            Text("System follows your iPhone appearance setting.")
+                                .font(.caption)
+                                .foregroundStyle(WeatherTheme.tertiaryText)
+                        }
+                    }
 
                     WeatherCard {
                         VStack(alignment: .leading, spacing: 14) {
@@ -41,7 +65,7 @@ struct SettingsView: View {
                         }
                     }
 
-                    DataSourcesCard(state: store.screenState)
+                    DataSourcesCard()
 
                     NavigationLink {
                         SourcePolicyView()
@@ -85,8 +109,9 @@ struct SettingsView: View {
                     }
 
                     WeatherCard {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 0) {
                             SectionHeader(title: "About PlainSky")
+                                .padding(.bottom, 8)
 
                             SettingsExternalLink(
                                 icon: "hand.raised.fill",
@@ -95,12 +120,18 @@ struct SettingsView: View {
                                 url: URL(string: "https://github.com/ColumbusLabs/PlainSky/blob/main/docs/PRIVACY.md")!
                             )
 
+                            Divider()
+                                .overlay(WeatherTheme.divider)
+
                             SettingsExternalLink(
                                 icon: "questionmark.circle.fill",
                                 title: "Support",
                                 subtitle: "Report a problem through GitHub Issues.",
                                 url: URL(string: "https://github.com/ColumbusLabs/PlainSky/issues/new")!
                             )
+
+                            Divider()
+                                .overlay(WeatherTheme.divider)
 
                             SettingsExternalLink(
                                 icon: "chevron.left.forwardslash.chevron.right",
@@ -182,6 +213,7 @@ private struct SettingsNavigationCard: View {
                     .font(.title3)
                     .foregroundStyle(WeatherTheme.accent)
                     .frame(width: 30)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
@@ -198,8 +230,11 @@ private struct SettingsNavigationCard: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(WeatherTheme.tertiaryText)
+                    .accessibilityHidden(true)
             }
+            .frame(minHeight: 44)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -217,6 +252,7 @@ private struct SettingsValueRow: View {
         }
         .font(.subheadline)
         .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -233,6 +269,7 @@ private struct SettingsExternalLink: View {
                     .font(.title3)
                     .foregroundStyle(WeatherTheme.accent)
                     .frame(width: 30)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
@@ -249,9 +286,13 @@ private struct SettingsExternalLink: View {
                 Image(systemName: "arrow.up.right")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(WeatherTheme.tertiaryText)
+                    .accessibilityHidden(true)
             }
+            .frame(minHeight: 44)
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
     }
 }

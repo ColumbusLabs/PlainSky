@@ -1,17 +1,17 @@
 import SwiftUI
 
 struct DataSourcesCard: View {
-    let state: WeatherScreenState
+    @Environment(WeatherStore.self) private var store
 
     /// Apple requires its Weather mark and legal link to be shown when WeatherKit data is used.
     private var weatherKitSource: WeatherSourceMetadata? {
         [
-            state.current.validation?.source,
-            state.minutePrecipitation.validation?.source,
-            state.uvIndex.validation?.source,
-            state.solarEvents.validation?.source,
-            state.hourly.validation?.source,
-            state.daily.validation?.source
+            store.current.validation?.source,
+            store.minutePrecipitation.validation?.source,
+            store.uvIndex.validation?.source,
+            store.solarEvents.validation?.source,
+            store.hourly.validation?.source,
+            store.daily.validation?.source
         ]
         .compactMap { $0 }
         .first { $0.provider == .weatherKit && $0.attributionLegalURL != nil }
@@ -22,16 +22,16 @@ struct DataSourcesCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeader(title: "Data Sources")
 
-                if let source = state.current.validation?.source {
+                if let source = store.current.validation?.source {
                     SourceRow(title: "Current conditions", metadata: source)
                 }
 
-                if let forecastSource = state.hourly.validation?.source {
+                if let forecastSource = store.hourly.validation?.source {
                     Divider().overlay(WeatherTheme.divider)
                     SourceRow(title: "Forecast", metadata: forecastSource)
                 }
 
-                if let minuteSource = state.minutePrecipitation.validation?.source {
+                if let minuteSource = store.minutePrecipitation.validation?.source {
                     Divider().overlay(WeatherTheme.divider)
                     SourceRow(title: "Next-hour precipitation", metadata: minuteSource)
                 }

@@ -4,30 +4,34 @@ struct AlertsView: View {
     @Environment(WeatherStore.self) private var store
 
     var body: some View {
+        let alertsState = store.alerts
+        let activeAlerts = alertsState.value ?? []
+        let showsRefreshError = store.lastRefreshError != nil
+            && (alertsState.isLoading || alertsState.message != store.lastRefreshError)
+
         ZStack {
-            WeatherBackdrop(style: .current(for: store.screenState))
+            WeatherBackdrop(style: .current(for: store))
 
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    if let error = store.lastRefreshError {
+                    if showsRefreshError {
                         RefreshErrorBanner()
-                            .accessibilityHint(error)
                     }
 
-                    if store.screenState.alerts.isLoading {
+                    if alertsState.isLoading {
                         checkingState
-                    } else if let message = store.screenState.alerts.message {
+                    } else if let message = alertsState.message {
                         WeatherUnavailableCard(
                             title: "Alert status unavailable",
                             message: message,
                             icon: "exclamationmark.shield.fill"
                         )
-                    } else if store.screenState.alerts.value?.isEmpty != false {
+                    } else if activeAlerts.isEmpty {
                         emptyState
                     } else {
-                        activeAlertHeader
+                        activeAlertHeader(count: activeAlerts.count)
 
-                        ForEach(store.screenState.alerts.value ?? []) { alert in
+                        ForEach(activeAlerts) { alert in
                             NavigationLink {
                                 AlertDetailView(alert: alert)
                             } label: {
@@ -51,17 +55,17 @@ struct AlertsView: View {
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
     }
 
-    private var activeAlertHeader: some View {
+    private func activeAlertHeader(count: Int) -> some View {
         WeatherCard {
             VStack(alignment: .leading, spacing: 7) {
                 Label(
-                    "\(store.screenState.alerts.value?.count ?? 0) active \((store.screenState.alerts.value?.count ?? 0) == 1 ? "alert" : "alerts")",
+                    "\(count) active \(count == 1 ? "alert" : "alerts")",
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.headline)
                 .foregroundStyle(WeatherTheme.primaryText)
 
-                Text(store.screenState.location.displayName)
+                Text(store.location.displayName)
                     .font(.subheadline)
                     .foregroundStyle(WeatherTheme.secondaryText)
 
@@ -95,13 +99,14 @@ struct AlertsView: View {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 42))
                     .foregroundStyle(WeatherTheme.accent)
+                    .accessibilityHidden(true)
 
                 VStack(spacing: 6) {
                     Text("No active alerts")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(WeatherTheme.primaryText)
 
-                    Text("The latest successful National Weather Service alert check returned no active alerts for \(store.screenState.location.displayName).")
+                    Text("The latest successful National Weather Service alert check returned no active alerts for \(store.location.displayName).")
                         .font(.subheadline)
                         .foregroundStyle(WeatherTheme.secondaryText)
                         .multilineTextAlignment(.center)

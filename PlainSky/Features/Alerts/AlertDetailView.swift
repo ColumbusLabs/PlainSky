@@ -2,22 +2,25 @@ import SwiftUI
 
 struct AlertDetailView: View {
     @Environment(WeatherStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let alert: WeatherAlert
 
     @State private var showsAllAreas = false
 
     var body: some View {
+        let affectedAreas = parsedAreas
+
         ZStack {
-            WeatherBackdrop(style: .current(for: store.screenState))
+            WeatherBackdrop(style: .current(for: store))
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     hero
                     timingCard
 
-                    if !areas.isEmpty {
-                        areasCard
+                    if !affectedAreas.isEmpty {
+                        areasCard(areas: affectedAreas)
                     }
 
                     messageCard
@@ -29,8 +32,10 @@ struct AlertDetailView: View {
 
                                 Text(instructions)
                                     .font(.body)
+                                    .lineSpacing(3)
                                     .foregroundStyle(WeatherTheme.primaryText)
                                     .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
                             }
                         }
                     }
@@ -71,11 +76,13 @@ struct AlertDetailView: View {
                     Image(systemName: severitySymbol)
                         .font(.title2)
                         .foregroundStyle(severityColor)
+                        .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(alert.event)
                             .font(.title2.bold())
                             .foregroundStyle(WeatherTheme.primaryText)
+                            .accessibilityAddTraits(.isHeader)
 
                         Text(alert.headline)
                             .font(.subheadline)
@@ -106,14 +113,14 @@ struct AlertDetailView: View {
         }
     }
 
-    private var areas: [String] {
+    private var parsedAreas: [String] {
         (alert.areas ?? "")
             .split(separator: ";")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
     }
 
-    private var areasCard: some View {
+    private func areasCard(areas: [String]) -> some View {
         let collapsedCount = 8
         let isCollapsible = areas.count > collapsedCount + 2
         let shown = isCollapsible && !showsAllAreas
@@ -130,11 +137,22 @@ struct AlertDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if isCollapsible {
-                    Button(showsAllAreas ? "Show fewer" : "Show all \(areas.count) areas") {
-                        withAnimation(.snappy) { showsAllAreas.toggle() }
+                    Button {
+                        if reduceMotion {
+                            showsAllAreas.toggle()
+                        } else {
+                            withAnimation(.snappy) {
+                                showsAllAreas.toggle()
+                            }
+                        }
+                    } label: {
+                        Text(showsAllAreas ? "Show fewer" : "Show all \(areas.count) areas")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(WeatherTheme.accent)
+                            .frame(minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(WeatherTheme.accent)
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -147,8 +165,10 @@ struct AlertDetailView: View {
 
                 Text(alert.description)
                     .font(.body)
+                    .lineSpacing(3)
                     .foregroundStyle(WeatherTheme.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
         }
     }
@@ -165,16 +185,7 @@ struct AlertDetailView: View {
     }
 
     private var severityColor: Color {
-        switch alert.severity {
-        case .extreme:
-            .red
-        case .severe:
-            .orange
-        case .moderate:
-            .yellow
-        case .minor, .unknown:
-            WeatherTheme.accent
-        }
+        WeatherTheme.alertSeverityColor(for: alert.severity)
     }
 }
 
@@ -195,5 +206,6 @@ private struct AlertTimingRow: View {
                 .foregroundStyle(WeatherTheme.primaryText)
                 .multilineTextAlignment(.trailing)
         }
+        .accessibilityElement(children: .combine)
     }
 }

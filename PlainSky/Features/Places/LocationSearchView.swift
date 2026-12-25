@@ -13,6 +13,17 @@ struct LocationSearchView: View {
         self.onSelection = onSelection
     }
 
+    private var isShowingResolveError: Binding<Bool> {
+        Binding(
+            get: { searchModel.resolveError != nil },
+            set: { isPresented in
+                if !isPresented {
+                    searchModel.resolveError = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
         List {
             if searchModel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -22,7 +33,19 @@ struct LocationSearchView: View {
                     description: Text("Search for a city, town, or ZIP code.")
                 )
                 .listRowBackground(Color.clear)
-            } else if searchModel.results.isEmpty && !searchModel.isSearching {
+            } else if searchModel.isSearching && searchModel.results.isEmpty {
+                HStack(spacing: 12) {
+                    Spacer()
+                    ProgressView()
+                    Text("Searching…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.vertical, 24)
+                .listRowBackground(Color.clear)
+                .accessibilityElement(children: .combine)
+            } else if searchModel.results.isEmpty {
                 ContentUnavailableView.search(text: searchModel.query)
                     .listRowBackground(Color.clear)
             } else {
@@ -54,6 +77,13 @@ struct LocationSearchView: View {
         }
         .navigationTitle("Add Place")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Cancel") {
+                    dismiss()
+                }
+            }
+        }
         .searchable(text: $searchModel.query, prompt: "City or ZIP code")
         .overlay {
             if searchModel.isResolving {
@@ -61,6 +91,13 @@ struct LocationSearchView: View {
                     .padding(20)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
             }
+        }
+        .alert("Couldn't Add Place", isPresented: isShowingResolveError) {
+            Button("OK", role: .cancel) {
+                searchModel.resolveError = nil
+            }
+        } message: {
+            Text(searchModel.resolveError ?? "Please try again.")
         }
     }
 }
@@ -77,7 +114,12 @@ struct LocationSearchResult: Identifiable, Hashable {
 final class LocationSearchModel: NSObject, @preconcurrency MKLocalSearchCompleterDelegate {
     var query = "" {
         didSet {
-            isSearching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            resolveError = nil
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            isSearching = !trimmed.isEmpty
+            if trimmed.isEmpty {
+                results = []
+            }
             completer.queryFragment = query
         }
     }
@@ -85,6 +127,7 @@ final class LocationSearchModel: NSObject, @preconcurrency MKLocalSearchComplete
     var results: [LocationSearchResult] = []
     var isSearching = false
     var isResolving = false
+    var resolveError: String?
 
     private let completer = MKLocalSearchCompleter()
 
@@ -112,6 +155,7 @@ final class LocationSearchModel: NSObject, @preconcurrency MKLocalSearchComplete
     }
 
     func resolve(_ result: LocationSearchResult) async -> WeatherLocation? {
+        resolveError = nil
         isResolving = true
         defer { isResolving = false }
 
@@ -119,7 +163,10 @@ final class LocationSearchModel: NSObject, @preconcurrency MKLocalSearchComplete
 
         do {
             let response = try await MKLocalSearch(request: request).start()
-            guard let item = response.mapItems.first else { return nil }
+            guard let item = response.mapItems.first else {
+                resolveError = "Couldn't find coordinates for \(result.title). Try selecting another result."
+                return nil
+            }
 
             let coordinate = item.placemark.coordinate
             let region = [
@@ -136,6 +183,7 @@ final class LocationSearchModel: NSObject, @preconcurrency MKLocalSearchComplete
                 longitude: coordinate.longitude
             )
         } catch {
+            resolveError = "Couldn't look up \(result.title). Check your connection and try again."
             return nil
         }
     }

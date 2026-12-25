@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SourcePolicyView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private let assignments: [SourceAssignment] = [
         .init(product: "Current conditions", provider: "NWS observation", icon: "thermometer.medium"),
         .init(product: "Hourly forecast", provider: "NWS forecast/grid", icon: "clock"),
@@ -33,23 +35,47 @@ struct SourcePolicyView: View {
                     WeatherCard {
                         VStack(spacing: 0) {
                             ForEach(Array(assignments.enumerated()), id: \.element.id) { index, assignment in
-                                HStack(spacing: 12) {
-                                    Image(systemName: assignment.icon)
-                                        .foregroundStyle(WeatherTheme.accent)
-                                        .frame(width: 28)
+                                Group {
+                                    if dynamicTypeSize.isAccessibilitySize {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 12) {
+                                                Image(systemName: assignment.icon)
+                                                    .foregroundStyle(WeatherTheme.accent)
+                                                    .frame(width: 28)
+                                                    .accessibilityHidden(true)
 
-                                    Text(assignment.product)
-                                        .foregroundStyle(WeatherTheme.primaryText)
+                                                Text(assignment.product)
+                                                    .foregroundStyle(WeatherTheme.primaryText)
+                                            }
 
-                                    Spacer()
+                                            Text(assignment.provider)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(WeatherTheme.secondaryText)
+                                                .padding(.leading, 40)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: assignment.icon)
+                                                .foregroundStyle(WeatherTheme.accent)
+                                                .frame(width: 28)
+                                                .accessibilityHidden(true)
 
-                                    Text(assignment.provider)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(WeatherTheme.secondaryText)
-                                        .multilineTextAlignment(.trailing)
+                                            Text(assignment.product)
+                                                .foregroundStyle(WeatherTheme.primaryText)
+
+                                            Spacer()
+
+                                            Text(assignment.provider)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(WeatherTheme.secondaryText)
+                                                .multilineTextAlignment(.trailing)
+                                        }
+                                    }
                                 }
                                 .font(.subheadline)
                                 .padding(.vertical, 13)
+                                .accessibilityElement(children: .combine)
 
                                 if index < assignments.count - 1 {
                                     Divider().overlay(WeatherTheme.divider)

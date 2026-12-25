@@ -2,27 +2,28 @@ import SwiftUI
 
 struct DiagnosticsView: View {
     @Environment(WeatherStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var sourceGroups: [(String, WeatherSourceMetadata)] {
         var groups: [(String, WeatherSourceMetadata)] = []
 
-        if let source = store.screenState.current.validation?.source {
+        if let source = store.current.validation?.source {
             groups.append(("Current conditions", source))
         }
 
-        if let source = store.screenState.hourly.validation?.source {
+        if let source = store.hourly.validation?.source {
             groups.append(("Hourly forecast", source))
         }
 
-        if let source = store.screenState.daily.validation?.source {
+        if let source = store.daily.validation?.source {
             groups.append(("Daily forecast", source))
         }
 
-        if let source = store.screenState.minutePrecipitation.validation?.source {
+        if let source = store.minutePrecipitation.validation?.source {
             groups.append(("Next-hour precipitation", source))
         }
 
-        if let source = store.screenState.solarEvents.validation?.source {
+        if let source = store.solarEvents.validation?.source {
             groups.append(("UV / solar", source))
         }
 
@@ -49,7 +50,7 @@ struct DiagnosticsView: View {
 
                             DiagnosticValueRow(
                                 label: "Loaded alerts",
-                                value: store.screenState.alerts.value.map { String($0.count) } ?? "—"
+                                value: store.alerts.value.map { String($0.count) } ?? "—"
                             )
 
                             DiagnosticValueRow(
@@ -80,19 +81,19 @@ struct DiagnosticsView: View {
 
                 DiagnosticValueRow(
                     label: "Name",
-                    value: store.screenState.location.displayName
+                    value: store.location.displayName
                 )
                 DiagnosticValueRow(
                     label: "Latitude",
-                    value: String(format: "%.5f", store.screenState.location.latitude)
+                    value: String(format: "%.5f", store.location.latitude)
                 )
                 DiagnosticValueRow(
                     label: "Longitude",
-                    value: String(format: "%.5f", store.screenState.location.longitude)
+                    value: String(format: "%.5f", store.location.longitude)
                 )
                 DiagnosticValueRow(
                     label: "Current location",
-                    value: store.screenState.location.isCurrentLocation ? "Yes" : "No"
+                    value: store.location.isCurrentLocation ? "Yes" : "No"
                 )
                 DiagnosticValueRow(
                     label: "Units",
@@ -148,23 +149,47 @@ struct DiagnosticsView: View {
                 ForEach(Array(WeatherProduct.allCases.enumerated()), id: \.element.id) { index, product in
                     let availability = store.screenState.availability(for: product)
 
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Circle()
-                            .fill(availabilityColor(availability))
-                            .frame(width: 7, height: 7)
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(availabilityColor(availability))
+                                        .frame(width: 7, height: 7)
+                                        .accessibilityHidden(true)
 
-                        Text(product.displayName)
-                            .font(.caption)
-                            .foregroundStyle(WeatherTheme.secondaryText)
+                                    Text(product.displayName)
+                                        .font(.caption)
+                                        .foregroundStyle(WeatherTheme.secondaryText)
+                                }
 
-                        Spacer(minLength: 8)
+                                Text(availabilityLabel(availability))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(WeatherTheme.primaryText)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Circle()
+                                    .fill(availabilityColor(availability))
+                                    .frame(width: 7, height: 7)
+                                    .accessibilityHidden(true)
 
-                        Text(availabilityLabel(availability))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(WeatherTheme.primaryText)
-                            .multilineTextAlignment(.trailing)
+                                Text(product.displayName)
+                                    .font(.caption)
+                                    .foregroundStyle(WeatherTheme.secondaryText)
+
+                                Spacer(minLength: 8)
+
+                                Text(availabilityLabel(availability))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(WeatherTheme.primaryText)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                        }
                     }
                     .padding(.vertical, 8)
+                    .accessibilityElement(children: .combine)
 
                     if index < WeatherProduct.allCases.count - 1 {
                         Divider()
@@ -208,13 +233,13 @@ struct DiagnosticsView: View {
 
     private var latestValidation: Date? {
         [
-            store.screenState.current.validation?.validatedAt,
-            store.screenState.hourly.validation?.validatedAt,
-            store.screenState.daily.validation?.validatedAt,
-            store.screenState.alerts.validation?.validatedAt,
-            store.screenState.minutePrecipitation.validation?.validatedAt,
-            store.screenState.uvIndex.validation?.validatedAt,
-            store.screenState.solarEvents.validation?.validatedAt
+            store.current.validation?.validatedAt,
+            store.hourly.validation?.validatedAt,
+            store.daily.validation?.validatedAt,
+            store.alerts.validation?.validatedAt,
+            store.minutePrecipitation.validation?.validatedAt,
+            store.uvIndex.validation?.validatedAt,
+            store.solarEvents.validation?.validatedAt
         ]
         .compactMap { $0 }
         .max()
@@ -281,24 +306,44 @@ private struct DiagnosticSourceCard: View {
 }
 
 private struct DiagnosticValueRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let label: String
     let value: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(WeatherTheme.secondaryText)
-                .frame(width: 86, alignment: .leading)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(WeatherTheme.secondaryText)
 
-            Spacer(minLength: 0)
+                    Text(value)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(WeatherTheme.primaryText)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(WeatherTheme.secondaryText)
+                        .frame(width: 86, alignment: .leading)
 
-            Text(value)
-                .font(.caption.monospaced())
-                .foregroundStyle(WeatherTheme.primaryText)
-                .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
+                    Spacer(minLength: 0)
+
+                    Text(value)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(WeatherTheme.primaryText)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 2)
+            }
         }
-        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -8,6 +8,7 @@ struct PlacesSection: View {
     @State private var renameTarget: WeatherLocation?
     @State private var renameText = ""
     @State private var showingRename = false
+    @State private var selectionFeedbackTrigger = 0
 
     var body: some View {
         VStack(spacing: WeatherTheme.sectionSpacing) {
@@ -19,17 +20,19 @@ struct PlacesSection: View {
                 HStack(spacing: 12) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(WeatherTheme.accent)
+                        .accessibilityHidden(true)
 
                     Text("Search city or ZIP code")
+                        .font(.body)
                         .foregroundStyle(WeatherTheme.secondaryText)
 
                     Spacer()
                 }
-                .padding(16)
-                .background(
-                    .ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
+                .frame(minHeight: 44)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .weatherSurface(cornerRadius: 18)
             }
             .buttonStyle(.plain)
 
@@ -39,18 +42,18 @@ struct PlacesSection: View {
                 HStack(spacing: 10) {
                     Image(systemName: "location.slash.fill")
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
 
                     Text(errorMessage)
                         .font(.caption)
                         .foregroundStyle(WeatherTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Spacer(minLength: 0)
                 }
                 .padding(14)
-                .background(
-                    .ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
+                .weatherSurface(cornerRadius: 18)
+                .accessibilityElement(children: .combine)
             }
 
             savedPlaces
@@ -102,6 +105,7 @@ struct PlacesSection: View {
                         } else {
                             Image(systemName: "location.fill")
                                 .foregroundStyle(WeatherTheme.accent)
+                                .accessibilityHidden(true)
                         }
                     }
 
@@ -131,6 +135,7 @@ struct PlacesSection: View {
                     Image(systemName: "arrow.clockwise")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(WeatherTheme.tertiaryText)
+                        .accessibilityHidden(true)
                 }
             }
         }
@@ -140,53 +145,66 @@ struct PlacesSection: View {
     }
 
     private var savedPlaces: some View {
-        WeatherCard {
+        let selectedKey = WeatherRequestLocationKey(store.location)
+
+        return WeatherCard {
             VStack(spacing: 0) {
                 SectionHeader(title: "Saved places")
                     .padding(.bottom, 8)
 
                 ForEach(Array(store.savedLocations.enumerated()), id: \.element.id) { index, location in
-                    Button {
-                        store.selectAndRefresh(location)
-                    } label: {
-                        PlaceRow(
-                            location: location,
-                            isSelected: WeatherRequestLocationKey(location)
-                                == WeatherRequestLocationKey(store.screenState.location)
+                    let isSelected = WeatherRequestLocationKey(location) == selectedKey
+                    let isEditable = !location.isCurrentLocation
+                    let canMoveUp = isEditable && store.canMoveLocation(location, offset: -1)
+                    let canMoveDown = isEditable && store.canMoveLocation(location, offset: 1)
+
+                    HStack(spacing: 4) {
+                        Button {
+                            selectionFeedbackTrigger += 1
+                            store.selectAndRefresh(location)
+                        } label: {
+                            PlaceRow(
+                                location: location,
+                                isSelected: isSelected
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityHint(
+                            isSelected
+                                ? "Currently selected place"
+                                : "Selects this place and refreshes weather"
                         )
+                        .modifier(
+                            PlaceRowActionsModifier(
+                                isEditable: isEditable,
+                                canMoveUp: canMoveUp,
+                                canMoveDown: canMoveDown,
+                                onRename: { beginRename(location) },
+                                onMoveUp: { store.moveLocation(location, offset: -1) },
+                                onMoveDown: { store.moveLocation(location, offset: 1) },
+                                onRemove: { store.removeLocation(location) }
+                            )
+                        )
+
+                        if isEditable {
+                            Menu {
+                                placeManagementActions(for: location)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(WeatherTheme.secondaryText)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Manage \(location.name)")
+                        }
                     }
-                    .buttonStyle(.plain)
                     .contextMenu {
-                        if !location.isCurrentLocation {
-                            Button {
-                                renameTarget = location
-                                renameText = location.name
-                                showingRename = true
-                            } label: {
-                                Label("Rename", systemImage: "pencil")
-                            }
-
-                            Button {
-                                store.moveLocation(location, offset: -1)
-                            } label: {
-                                Label("Move Up", systemImage: "arrow.up")
-                            }
-                            .disabled(!store.canMoveLocation(location, offset: -1))
-
-                            Button {
-                                store.moveLocation(location, offset: 1)
-                            } label: {
-                                Label("Move Down", systemImage: "arrow.down")
-                            }
-                            .disabled(!store.canMoveLocation(location, offset: 1))
-
-                            Divider()
-
-                            Button(role: .destructive) {
-                                store.removeLocation(location)
-                            } label: {
-                                Label("Remove", systemImage: "trash")
-                            }
+                        if isEditable {
+                            placeManagementActions(for: location)
                         }
                     }
 
@@ -196,6 +214,44 @@ struct PlacesSection: View {
                     }
                 }
             }
+        }
+        .sensoryFeedback(.selection, trigger: selectionFeedbackTrigger)
+    }
+
+    private func beginRename(_ location: WeatherLocation) {
+        renameTarget = location
+        renameText = location.name
+        showingRename = true
+    }
+
+    @ViewBuilder
+    private func placeManagementActions(for location: WeatherLocation) -> some View {
+        Button {
+            beginRename(location)
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+
+        Button {
+            store.moveLocation(location, offset: -1)
+        } label: {
+            Label("Move Up", systemImage: "arrow.up")
+        }
+        .disabled(!store.canMoveLocation(location, offset: -1))
+
+        Button {
+            store.moveLocation(location, offset: 1)
+        } label: {
+            Label("Move Down", systemImage: "arrow.down")
+        }
+        .disabled(!store.canMoveLocation(location, offset: 1))
+
+        Divider()
+
+        Button(role: .destructive) {
+            store.removeLocation(location)
+        } label: {
+            Label("Remove", systemImage: "trash")
         }
     }
 }
@@ -210,6 +266,7 @@ private struct PlaceRow: View {
                 .font(.title3)
                 .foregroundStyle(isSelected ? WeatherTheme.accent : WeatherTheme.secondaryText)
                 .frame(width: 30)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(location.name)
@@ -223,19 +280,65 @@ private struct PlaceRow: View {
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             if isSelected {
-                Text("Viewing")
-                    .font(.caption.weight(.semibold))
+                Image(systemName: "checkmark")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(WeatherTheme.accent)
+                    .accessibilityHidden(true)
             }
-
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(WeatherTheme.tertiaryText)
         }
-        .padding(.vertical, 13)
+        .frame(minHeight: 44)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
+    }
+}
+
+private struct PlaceRowActionsModifier: ViewModifier {
+    let isEditable: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let onRename: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onRemove: () -> Void
+
+    func body(content: Content) -> some View {
+        if isEditable {
+            content
+                .accessibilityAction(named: "Rename", onRename)
+                .modifier(
+                    OptionalAccessibilityAction(
+                        isEnabled: canMoveUp,
+                        name: "Move Up",
+                        action: onMoveUp
+                    )
+                )
+                .modifier(
+                    OptionalAccessibilityAction(
+                        isEnabled: canMoveDown,
+                        name: "Move Down",
+                        action: onMoveDown
+                    )
+                )
+                .accessibilityAction(named: "Remove", onRemove)
+        } else {
+            content
+        }
+    }
+}
+
+private struct OptionalAccessibilityAction: ViewModifier {
+    let isEnabled: Bool
+    let name: String
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.accessibilityAction(named: name, action)
+        } else {
+            content
+        }
     }
 }
