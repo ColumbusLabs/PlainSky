@@ -26,7 +26,7 @@ struct PlainSkyApp: App {
                 }
             }
             .environment(store)
-            .preferredColorScheme(.light)
+            .preferredColorScheme(store.appearance.colorScheme)
         }
         .backgroundTask(.appRefresh(PlainSkyShared.backgroundRefreshTaskID)) {
             await WeatherBackgroundRefresh.perform()

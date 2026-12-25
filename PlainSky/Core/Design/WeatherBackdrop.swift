@@ -56,6 +56,18 @@ enum WeatherBackdropStyle {
         )
     }
 
+    @MainActor
+    static func current(
+        for store: WeatherStore,
+        at date: Date = Date()
+    ) -> WeatherBackdropStyle {
+        guard let current = store.current.value else { return .calm }
+        return forConditions(
+            current.condition,
+            isDaytime: WeatherDaylight.isDaytime(date, solar: store.solarEvents.value)
+        )
+    }
+
     var imageName: String? {
         switch self {
         case .clear, .cloudy: "SkyDay"
@@ -88,37 +100,23 @@ enum WeatherBackdropStyle {
 }
 
 struct WeatherBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
     var style: WeatherBackdropStyle = .calm
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.80, green: 0.90, blue: 0.99),
-                    Color(red: 0.93, green: 0.97, blue: 1.00)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            calmGradient
 
             if let imageName = style.imageName {
-                Color.clear
-                    .overlay(alignment: .top) {
-                        Image(imageName)
-                            .resizable()
-                            .scaledToFill()
-                    }
-                    .clipped()
-                    .saturation(style.saturation)
-                    .overlay(style.tint)
+                skyPhoto(named: imageName)
 
                 // Deepens the sky behind the header so white text stays
                 // readable over bright clouds without hiding the photo.
                 LinearGradient(
                     stops: [
-                        .init(color: WeatherTheme.primaryText.opacity(0.32), location: 0),
-                        .init(color: WeatherTheme.primaryText.opacity(0.26), location: 0.3),
-                        .init(color: WeatherTheme.primaryText.opacity(0.12), location: 0.45),
+                        .init(color: WeatherTheme.skyScrim.opacity(0.36), location: 0),
+                        .init(color: WeatherTheme.skyScrim.opacity(0.28), location: 0.3),
+                        .init(color: WeatherTheme.skyScrim.opacity(0.12), location: 0.45),
                         .init(color: .clear, location: 0.6)
                     ],
                     startPoint: .top,
@@ -126,8 +124,59 @@ struct WeatherBackdrop: View {
                 )
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .drawingGroup(opaque: true)
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// Rich sky-blue top gradient in light mode (>= 4.5:1 behind white hero
+    /// text during loading/unavailable states) and deep night sky in dark mode.
+    private var calmGradient: LinearGradient {
+        if colorScheme == .dark {
+            return LinearGradient(
+                stops: [
+                    .init(color: Color(red: 0.04, green: 0.09, blue: 0.18), location: 0),
+                    .init(color: Color(red: 0.07, green: 0.14, blue: 0.26), location: 0.48),
+                    .init(color: Color(red: 0.11, green: 0.19, blue: 0.33), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+
+        return LinearGradient(
+            stops: [
+                .init(color: Color(red: 0.16, green: 0.42, blue: 0.72), location: 0),
+                .init(color: Color(red: 0.21, green: 0.46, blue: 0.75), location: 0.35),
+                .init(color: Color(red: 0.62, green: 0.79, blue: 0.94), location: 0.72),
+                .init(color: Color(red: 0.85, green: 0.93, blue: 0.99), location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    @ViewBuilder
+    private func skyPhoto(named imageName: String) -> some View {
+        let base = Color.clear
+            .overlay(alignment: .top) {
+                Image(imageName)
+                    .resizable()
+                    .scaledToFill()
+            }
+            .clipped()
+
+        if style == .cloudy {
+            base
+                .saturation(style.saturation)
+                .overlay(style.tint)
+        } else if style.saturation != 1 {
+            base
+                .saturation(style.saturation)
+        } else {
+            base
+        }
     }
 }

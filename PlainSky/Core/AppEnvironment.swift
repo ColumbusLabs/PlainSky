@@ -58,10 +58,48 @@ enum AppEnvironment {
         preferences: WeatherPreferences
     ) -> WeatherStore {
         let selectedLocation = preferences.loadLastLocation()
-            ?? MockWeather.snapshot.location
-        var compatibilitySnapshot = MockWeather.snapshot
-        compatibilitySnapshot.location = selectedLocation
-        compatibilitySnapshot.fetchedAt = .distantPast
+            ?? WeatherLocation(
+                name: "Indianapolis",
+                region: "Indiana",
+                latitude: 39.7684,
+                longitude: -86.1581,
+                isCurrentLocation: true
+            )
+        let emptySource = WeatherSourceMetadata(
+            provider: .nwsObservation,
+            productName: "Current observation",
+            sourceName: nil,
+            observedAt: nil,
+            issuedAt: nil,
+            validFrom: nil,
+            validTo: nil,
+            fetchedAt: .distantPast,
+            expiresAt: nil
+        )
+        let compatibilitySnapshot = WeatherSnapshot(
+            location: selectedLocation,
+            current: CurrentConditions(
+                temperature: 0,
+                apparentTemperature: nil,
+                condition: .unknown,
+                conditionDescription: "",
+                humidity: nil,
+                dewPoint: nil,
+                windSpeed: nil,
+                windGust: nil,
+                windDirection: nil,
+                visibilityMiles: nil,
+                pressureMillibars: nil,
+                source: emptySource
+            ),
+            hourly: [],
+            daily: [],
+            minutePrecipitation: [],
+            alerts: [],
+            solar: nil,
+            availability: [:],
+            fetchedAt: .distantPast
+        )
 
         return WeatherStore(
             repository: makeLiveRepository(includeWeatherKit: includeWeatherKit),

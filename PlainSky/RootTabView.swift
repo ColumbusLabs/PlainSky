@@ -3,6 +3,7 @@ import SwiftUI
 struct RootTabView: View {
     @Environment(WeatherStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var router = AppRouter()
 
     /// Longest the launch loading screen waits for weather before showing the
@@ -26,6 +27,7 @@ struct RootTabView: View {
         TabView(selection: selection) {
             NavigationStack {
                 TodayView()
+                    .toolbarColorScheme(.dark, for: .navigationBar)
             }
             .tag(AppTab.today)
             .tabItem {
@@ -34,6 +36,7 @@ struct RootTabView: View {
 
             NavigationStack {
                 ForecastView()
+                    .toolbarColorScheme(.dark, for: .navigationBar)
             }
             .tag(AppTab.forecast)
             .tabItem {
@@ -50,6 +53,7 @@ struct RootTabView: View {
 
             NavigationStack {
                 SettingsView()
+                    .toolbarColorScheme(.dark, for: .navigationBar)
             }
             .tag(AppTab.settings)
             .tabItem {
@@ -75,8 +79,8 @@ struct RootTabView: View {
         }
         .onChange(of: store.savedLocations) { _, _ in syncSharedState() }
         .onChange(of: store.unitSystem) { _, _ in syncSharedState() }
-        .onChange(of: store.isRefreshing) { wasRefreshing, isRefreshing in
-            guard wasRefreshing, !isRefreshing else { return }
+        .onChange(of: store.isRefreshInFlight) { wasInFlight, isInFlight in
+            guard wasInFlight, !isInFlight else { return }
             let state = store.screenState
             Task { await WeatherBackgroundRefresh.didRefresh(state) }
         }
@@ -117,10 +121,10 @@ struct RootTabView: View {
             ZStack {
                 if store.isHoldingReveal {
                     LaunchLoadingView()
-                        .transition(.opacity)
+                        .transition(reduceMotion ? .identity : .opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.3), value: store.isHoldingReveal)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: store.isHoldingReveal)
         }
         .overlay {
             // Privacy cover for the app switcher. It matches the launch screen
@@ -136,7 +140,7 @@ extension RootTabView {
     private func syncSharedState() {
         WeatherBackgroundRefresh.sync(
             savedLocations: store.savedLocations,
-            selected: store.screenState.location,
+            selected: store.location,
             unitSystem: store.unitSystem
         )
         Task { await AlertPushRegistration.shared.sync() }

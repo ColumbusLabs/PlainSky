@@ -39,6 +39,23 @@ final class WeatherDaylightTests: XCTestCase {
         XCTAssertFalse(WeatherDaylight.isDaytime(date(hour: 19, minute: 30), solar: nil, calendar: calendar))
     }
 
+    func testPrecomputedWindowMatchesIsDaytime() {
+        let solarWindow = WeatherDaylight.Window(solar: solar, calendar: calendar)
+        XCTAssertEqual(solarWindow.sunriseMinute, 7 * 60 + 30)
+        XCTAssertEqual(solarWindow.sunsetMinute, 19 * 60 + 40)
+        XCTAssertFalse(solarWindow.isDaytime(date(hour: 7, minute: 29)))
+        XCTAssertTrue(solarWindow.isDaytime(date(hour: 7, minute: 30)))
+        XCTAssertTrue(solarWindow.isDaytime(date(day: 25, hour: 12)))
+        XCTAssertFalse(solarWindow.isDaytime(date(hour: 19, minute: 40)))
+
+        let fallbackWindow = WeatherDaylight.Window(solar: nil, calendar: calendar)
+        XCTAssertEqual(fallbackWindow.sunriseMinute, WeatherDaylight.fallbackSunriseMinute)
+        XCTAssertEqual(fallbackWindow.sunsetMinute, WeatherDaylight.fallbackSunsetMinute)
+        XCTAssertFalse(fallbackWindow.isDaytime(date(hour: 6, minute: 29)))
+        XCTAssertTrue(fallbackWindow.isDaytime(date(hour: 6, minute: 30)))
+        XCTAssertFalse(fallbackWindow.isDaytime(date(hour: 19, minute: 30)))
+    }
+
     func testBackdropPreservesWeatherAtNight() {
         let pairs: [(WeatherCondition, WeatherBackdropStyle, WeatherBackdropStyle)] = [
             (.clear, .clear, .night),

@@ -209,6 +209,25 @@ enum WeatherProductState<Value: Sendable>: Sendable {
     }
 }
 
+extension WeatherProductState: Equatable where Value: Equatable {}
+
+extension WeatherProductState where Value == Void {
+    func isEquivalent(to other: WeatherProductState<Void>) -> Bool {
+        switch (self, other) {
+        case (.loading, .loading):
+            true
+        case let (.available(_, lhs), .available(_, rhs)):
+            lhs == rhs
+        case let (.unsupported(lhs), .unsupported(rhs)):
+            lhs == rhs
+        case let (.unavailable(lhs), .unavailable(rhs)):
+            lhs == rhs
+        default:
+            false
+        }
+    }
+}
+
 struct WeatherScreenState: Sendable {
     var location: WeatherLocation
     var identity: WeatherRefreshIdentity?
@@ -222,6 +241,34 @@ struct WeatherScreenState: Sendable {
     var uvIndex: WeatherProductState<Int>
     var solarEvents: WeatherProductState<SolarWeather>
     var radar: WeatherProductState<Void>
+
+    init(
+        location: WeatherLocation,
+        identity: WeatherRefreshIdentity?,
+        routeRevision: String?,
+        timeZoneIdentifier: String?,
+        current: WeatherProductState<CurrentConditions>,
+        hourly: WeatherProductState<[HourlyForecastItem]>,
+        daily: WeatherProductState<[DailyForecastItem]>,
+        alerts: WeatherProductState<[WeatherAlert]>,
+        minutePrecipitation: WeatherProductState<[MinutePrecipitationSample]>,
+        uvIndex: WeatherProductState<Int>,
+        solarEvents: WeatherProductState<SolarWeather>,
+        radar: WeatherProductState<Void>
+    ) {
+        self.location = location
+        self.identity = identity
+        self.routeRevision = routeRevision
+        self.timeZoneIdentifier = timeZoneIdentifier
+        self.current = current
+        self.hourly = hourly
+        self.daily = daily
+        self.alerts = alerts
+        self.minutePrecipitation = minutePrecipitation
+        self.uvIndex = uvIndex
+        self.solarEvents = solarEvents
+        self.radar = radar
+    }
 
     init(location: WeatherLocation, loading: Bool = true) {
         self.location = location

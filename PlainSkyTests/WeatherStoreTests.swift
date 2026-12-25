@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import PlainSky
 
@@ -367,6 +368,87 @@ final class WeatherStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(store.snapshot.availability(for: .alerts).message, error)
+    }
+
+    func testAppearanceModeDefaultsToSystemAndPersists() throws {
+        let suite = "WeatherStoreAppearanceTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let preferences = WeatherPreferences(defaults: defaults)
+        let store = WeatherStore(preferences: preferences)
+        XCTAssertEqual(store.appearance, .system)
+
+        store.appearance = .dark
+        XCTAssertEqual(preferences.loadAppearance(), .dark)
+
+        let restored = WeatherStore(preferences: preferences)
+        XCTAssertEqual(restored.appearance, .dark)
+    }
+
+    func testExpireProductsDoesNotTriggerObservationWhenNothingChanges() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = try freshOnlyStore(now: now)
+        store.screenState.current = nwsCurrent(
+            validatedAt: now.addingTimeInterval(-60),
+            observedAt: now.addingTimeInterval(-10 * 60)
+        )
+        store.screenState.alerts = .available(
+            [],
+            WeatherValidationMetadata(provider: .nwsForecast, validatedAt: now.addingTimeInterval(-60))
+        )
+
+        let invalidationCount = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = store.current
+            _ = store.hourly
+            _ = store.daily
+            _ = store.alerts
+            _ = store.minutePrecipitation
+            _ = store.uvIndex
+            _ = store.solarEvents
+        } onChange: {
+            invalidationCount.withLock { $0 += 1 }
+        }
+
+        XCTAssertFalse(store.expireProducts(at: now))
+        XCTAssertEqual(invalidationCount.withLock { $0 }, 0)
+    }
+
+    func testGranularProductUpdatesDoNotInvalidateUnrelatedObservers() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = try freshOnlyStore(now: now)
+
+        let locationInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        let currentInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        let alertsInvalidations = OSAllocatedUnfairLock(initialState: 0)
+
+        withObservationTracking {
+            _ = store.location
+        } onChange: {
+            locationInvalidations.withLock { $0 += 1 }
+        }
+
+        withObservationTracking {
+            _ = store.current
+        } onChange: {
+            currentInvalidations.withLock { $0 += 1 }
+        }
+
+        withObservationTracking {
+            _ = store.alerts
+        } onChange: {
+            alertsInvalidations.withLock { $0 += 1 }
+        }
+
+        store.screenState.alerts = .available(
+            [],
+            WeatherValidationMetadata(provider: .nwsForecast, validatedAt: now)
+        )
+
+        XCTAssertEqual(alertsInvalidations.withLock { $0 }, 1)
+        XCTAssertEqual(currentInvalidations.withLock { $0 }, 0)
+        XCTAssertEqual(locationInvalidations.withLock { $0 }, 0)
     }
 }
 

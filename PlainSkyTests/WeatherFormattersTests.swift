@@ -13,6 +13,19 @@ final class WeatherFormattersTests: XCTestCase {
             WeatherFormatters.temperature(68, unitSystem: .metric),
             "20°"
         )
+        XCTAssertEqual(
+            WeatherFormatters.temperature(32, unitSystem: .metric),
+            "0°"
+        )
+        XCTAssertEqual(
+            WeatherFormatters.temperature(-4, unitSystem: .metric),
+            "-20°"
+        )
+        XCTAssertEqual(
+            WeatherFormatters.temperatureValue(212, unitSystem: .metric),
+            100,
+            accuracy: 0.0001
+        )
     }
 
     func testProbabilityFormattingUsesProviderFraction() {

@@ -1,6 +1,14 @@
 import Foundation
 
 enum WeatherFormatters {
+    private static let kilometersPerMile = 1.609_344
+
+    private static let hourStyle = Date.FormatStyle(date: .omitted, time: .shortened)
+    private static let hourLabelStyle = Date.FormatStyle.dateTime.hour()
+    private static let monthDayStyle = Date.FormatStyle.dateTime.month(.abbreviated).day()
+    private static let shortWeekdayStyle = Date.FormatStyle.dateTime.weekday(.abbreviated)
+    private static let wideWeekdayStyle = Date.FormatStyle.dateTime.weekday(.wide)
+
     static func temperature(
         _ fahrenheit: Double?,
         unitSystem: WeatherUnitSystem = .us
@@ -17,9 +25,7 @@ enum WeatherFormatters {
         case .us:
             fahrenheit
         case .metric:
-            Measurement(value: fahrenheit, unit: UnitTemperature.fahrenheit)
-                .converted(to: .celsius)
-                .value
+            (fahrenheit - 32) * 5 / 9
         }
     }
 
@@ -50,9 +56,7 @@ enum WeatherFormatters {
         case .us:
             milesPerHour
         case .metric:
-            Measurement(value: milesPerHour, unit: UnitSpeed.milesPerHour)
-                .converted(to: .kilometersPerHour)
-                .value
+            milesPerHour * kilometersPerMile
         }
     }
 
@@ -67,9 +71,7 @@ enum WeatherFormatters {
         case .us:
             value = miles
         case .metric:
-            value = Measurement(value: miles, unit: UnitLength.miles)
-                .converted(to: .kilometers)
-                .value
+            value = miles * kilometersPerMile
         }
 
         return "\(Int(value.rounded())) \(unitSystem.visibilityUnit)"
@@ -84,16 +86,16 @@ enum WeatherFormatters {
     }
 
     static func hour(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
+        date.formatted(hourStyle)
     }
 
     /// Hour without minutes, e.g. "11 AM".
     static func hourLabel(_ date: Date) -> String {
-        date.formatted(.dateTime.hour())
+        date.formatted(hourLabelStyle)
     }
 
     static func monthDay(_ date: Date) -> String {
-        date.formatted(.dateTime.month(.abbreviated).day())
+        date.formatted(monthDayStyle)
     }
 
     /// Short enough for narrow columns: "Today", "Tonight", or an abbreviated weekday.
@@ -104,7 +106,7 @@ enum WeatherFormatters {
         if Calendar.autoupdatingCurrent.isDateInToday(date) {
             return hasDaytimePeriod ? "Today" : "Tonight"
         }
-        return date.formatted(.dateTime.weekday(.abbreviated))
+        return date.formatted(shortWeekdayStyle)
     }
 
     static func uvCategory(_ index: Int) -> String {
@@ -121,33 +123,37 @@ enum WeatherFormatters {
         let calendar = Calendar.autoupdatingCurrent
         if calendar.isDateInToday(date) { return "Today" }
         if calendar.isDateInTomorrow(date) { return "Tomorrow" }
-        return date.formatted(.dateTime.weekday(.abbreviated))
+        return date.formatted(shortWeekdayStyle)
     }
 
     static func fullDay(_ date: Date) -> String {
         let calendar = Calendar.autoupdatingCurrent
         if calendar.isDateInToday(date) { return "Today" }
         if calendar.isDateInTomorrow(date) { return "Tomorrow" }
-        return date.formatted(.dateTime.weekday(.wide))
+        return date.formatted(wideWeekdayStyle)
     }
 
     static func shortForecastDay(
         _ date: Date,
         hasDaytimePeriod: Bool
     ) -> String {
-        if !hasDaytimePeriod && Calendar.autoupdatingCurrent.isDateInToday(date) {
-            return "Tonight"
+        let calendar = Calendar.autoupdatingCurrent
+        if calendar.isDateInToday(date) {
+            return hasDaytimePeriod ? "Today" : "Tonight"
         }
-        return shortDay(date)
+        if calendar.isDateInTomorrow(date) { return "Tomorrow" }
+        return date.formatted(shortWeekdayStyle)
     }
 
     static func fullForecastDay(
         _ date: Date,
         hasDaytimePeriod: Bool
     ) -> String {
-        if !hasDaytimePeriod && Calendar.autoupdatingCurrent.isDateInToday(date) {
-            return "Tonight"
+        let calendar = Calendar.autoupdatingCurrent
+        if calendar.isDateInToday(date) {
+            return hasDaytimePeriod ? "Today" : "Tonight"
         }
-        return fullDay(date)
+        if calendar.isDateInTomorrow(date) { return "Tomorrow" }
+        return date.formatted(wideWeekdayStyle)
     }
 }

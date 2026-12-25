@@ -46,10 +46,14 @@ final class AppEnvironmentTests: XCTestCase {
         )
 
         XCTAssertEqual(store.screenState.location, selected)
-        XCTAssertTrue(store.screenState.current.isLoading)
-        XCTAssertTrue(store.screenState.hourly.isLoading)
-        XCTAssertTrue(store.screenState.daily.isLoading)
-        XCTAssertTrue(store.screenState.alerts.isLoading)
-        XCTAssertNil(store.screenState.current.value)
+        XCTAssertEqual(store.location, selected)
+        XCTAssertTrue(store.current.isLoading)
+        XCTAssertTrue(store.hourly.isLoading)
+        XCTAssertTrue(store.daily.isLoading)
+        XCTAssertTrue(store.alerts.isLoading)
+        XCTAssertNil(store.current.value)
+        XCTAssertTrue(store.snapshot.hourly.isEmpty)
+        XCTAssertTrue(store.snapshot.daily.isEmpty)
+        XCTAssertTrue(store.snapshot.minutePrecipitation.isEmpty)
     }
 }

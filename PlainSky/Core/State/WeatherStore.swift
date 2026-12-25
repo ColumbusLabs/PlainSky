@@ -4,8 +4,45 @@ import SwiftUI
 @MainActor
 @Observable
 final class WeatherStore {
-    var snapshot: WeatherSnapshot
-    var screenState: WeatherScreenState
+    @ObservationIgnored var snapshot: WeatherSnapshot
+
+    // Granular tracked product storage so updating one product (e.g. alerts or
+    // UV index) does not invalidate views observing unrelated products.
+    private(set) var location: WeatherLocation
+    private(set) var refreshIdentity: WeatherRefreshIdentity?
+    private(set) var routeRevision: String?
+    private(set) var timeZoneIdentifier: String?
+    private(set) var current: WeatherProductState<CurrentConditions>
+    private(set) var hourly: WeatherProductState<[HourlyForecastItem]>
+    private(set) var daily: WeatherProductState<[DailyForecastItem]>
+    private(set) var alerts: WeatherProductState<[WeatherAlert]>
+    private(set) var minutePrecipitation: WeatherProductState<[MinutePrecipitationSample]>
+    private(set) var uvIndex: WeatherProductState<Int>
+    private(set) var solarEvents: WeatherProductState<SolarWeather>
+    private(set) var radar: WeatherProductState<Void>
+
+    var screenState: WeatherScreenState {
+        get {
+            WeatherScreenState(
+                location: location,
+                identity: refreshIdentity,
+                routeRevision: routeRevision,
+                timeZoneIdentifier: timeZoneIdentifier,
+                current: current,
+                hourly: hourly,
+                daily: daily,
+                alerts: alerts,
+                minutePrecipitation: minutePrecipitation,
+                uvIndex: uvIndex,
+                solarEvents: solarEvents,
+                radar: radar
+            )
+        }
+        set {
+            applyScreenState(newValue)
+        }
+    }
+
     var savedLocations: [WeatherLocation]
     var isRefreshing = false
     private(set) var isRefreshInFlight = false
@@ -19,7 +56,15 @@ final class WeatherStore {
 
     var unitSystem: WeatherUnitSystem {
         didSet {
+            guard unitSystem != oldValue else { return }
             preferences.saveUnitSystem(unitSystem)
+        }
+    }
+
+    var appearance: AppearanceMode {
+        didSet {
+            guard appearance != oldValue else { return }
+            preferences.saveAppearance(appearance)
         }
     }
 
@@ -53,6 +98,7 @@ final class WeatherStore {
         self.usesFreshOnlyState = usesFreshOnlyState
         self.freshnessPolicy = freshnessPolicy
         self.unitSystem = resolvedPreferences.loadUnitSystem() ?? .us
+        self.appearance = resolvedPreferences.loadAppearance() ?? .system
         self.savedLocations = savedLocations
             ?? resolvedPreferences.loadSavedLocations()
             ?? MockWeather.savedLocations
@@ -62,21 +108,35 @@ final class WeatherStore {
             initialSnapshot.location = lastLocation
         }
         self.snapshot = initialSnapshot
-        self.screenState = initialScreenState ?? WeatherScreenState(preview: initialSnapshot)
+        let resolvedScreenState = initialScreenState ?? WeatherScreenState(preview: initialSnapshot)
+        self.location = resolvedScreenState.location
+        self.refreshIdentity = resolvedScreenState.identity
+        self.routeRevision = resolvedScreenState.routeRevision
+        self.timeZoneIdentifier = resolvedScreenState.timeZoneIdentifier
+        self.current = resolvedScreenState.current
+        self.hourly = resolvedScreenState.hourly
+        self.daily = resolvedScreenState.daily
+        self.alerts = resolvedScreenState.alerts
+        self.minutePrecipitation = resolvedScreenState.minutePrecipitation
+        self.uvIndex = resolvedScreenState.uvIndex
+        self.solarEvents = resolvedScreenState.solarEvents
+        self.radar = resolvedScreenState.radar
         isHoldingReveal = usesFreshOnlyState && !isReadyToReveal
     }
 
     /// The products that decide the background and the top of the Today
     /// screen have each resolved, whether with a value or an error.
     var isReadyToReveal: Bool {
-        !screenState.current.isLoading
-            && !screenState.hourly.isLoading
-            && !screenState.daily.isLoading
-            && !screenState.solarEvents.isLoading
+        !current.isLoading
+            && !hourly.isLoading
+            && !daily.isLoading
+            && !solarEvents.isLoading
     }
 
     func releaseReveal() {
-        isHoldingReveal = false
+        if isHoldingReveal {
+            isHoldingReveal = false
+        }
     }
 
     func refreshIfNeeded(
@@ -88,19 +148,19 @@ final class WeatherStore {
         if usesFreshOnlyState {
             let now = freshnessPolicy.now()
             let coreIsFresh = freshnessPolicy.isFresh(
-                screenState.current.validation ?? .unvalidated,
+                current.validation ?? .unvalidated,
                 for: .currentConditions,
                 now: now
             ) && freshnessPolicy.isFresh(
-                screenState.hourly.validation ?? .unvalidated,
+                hourly.validation ?? .unvalidated,
                 for: .hourlyForecast,
                 now: now
             ) && freshnessPolicy.isFresh(
-                screenState.daily.validation ?? .unvalidated,
+                daily.validation ?? .unvalidated,
                 for: .dailyForecast,
                 now: now
             ) && freshnessPolicy.isFresh(
-                screenState.alerts.validation ?? .unvalidated,
+                alerts.validation ?? .unvalidated,
                 for: .alerts,
                 now: now
             )
@@ -122,7 +182,7 @@ final class WeatherStore {
     func refresh(trigger: WeatherRefreshTrigger = .manual) async {
         loadGeneration += 1
         let generation = loadGeneration
-        let requestedLocation = snapshot.location
+        let requestedLocation = location
 
         activeLoad?.cancel()
 
@@ -147,13 +207,17 @@ final class WeatherStore {
         case .automatic:
             WeatherInstrumentation.mark("Weather refresh automatic")
         }
-        isRefreshInFlight = true
+        if !isRefreshInFlight {
+            isRefreshInFlight = true
+        }
         let previous = screenState
-        screenState.beginRefresh(context)
+        var next = previous
+        next.beginRefresh(context)
         if usesFreshOnlyState,
            WeatherRequestLocationKey(previous.location) == context.identity.locationKey {
-            retainReusableProducts(from: previous, now: context.startedAt)
+            retainReusableProducts(from: previous, into: &next, now: context.startedAt)
         }
+        applyScreenState(next)
 
         let load = Task {
             await performRefresh(
@@ -176,8 +240,12 @@ final class WeatherStore {
     ) async {
         guard generation == loadGeneration else { return }
 
-        isRefreshing = true
-        lastRefreshError = nil
+        if !isRefreshing {
+            isRefreshing = true
+        }
+        if lastRefreshError != nil {
+            lastRefreshError = nil
+        }
 
         do {
             try await repository.updates(
@@ -196,8 +264,8 @@ final class WeatherStore {
         }
 
         if generation == loadGeneration {
-            isRefreshing = false
-            isRefreshInFlight = false
+            if isRefreshing { isRefreshing = false }
+            if isRefreshInFlight { isRefreshInFlight = false }
             activeLoad = nil
             // Nothing more is coming from this load, so hold no longer.
             releaseReveal()
@@ -205,23 +273,23 @@ final class WeatherStore {
     }
 
     func select(_ location: WeatherLocation) {
-        let changedLocation = WeatherRequestLocationKey(screenState.location)
+        let changedLocation = WeatherRequestLocationKey(self.location)
             != WeatherRequestLocationKey(location)
         invalidateOutstandingLoad()
 
         if changedLocation {
             pendingSolarEvents = nil
             if usesFreshOnlyState {
-                screenState = WeatherScreenState(location: location)
-                isShowingPlaceholderData = false
-                lastRefreshError = nil
+                applyScreenState(WeatherScreenState(location: location))
+                if isShowingPlaceholderData { isShowingPlaceholderData = false }
+                if lastRefreshError != nil { lastRefreshError = nil }
             } else {
                 var preview = snapshot
                 preview.location = location
-                screenState = WeatherScreenState(preview: preview)
+                applyScreenState(WeatherScreenState(preview: preview))
             }
-        } else {
-            screenState.location = location
+        } else if self.location != location {
+            self.location = location
         }
 
         snapshot.location = location
@@ -294,9 +362,11 @@ final class WeatherStore {
         let renamed = savedLocations[index]
         persistLocations()
 
-        if snapshot.location.id == renamed.id {
+        if self.location.id == renamed.id {
             snapshot.location = renamed
-            screenState.location = renamed
+            if self.location != renamed {
+                self.location = renamed
+            }
             preferences.saveLastLocation(renamed)
         }
     }
@@ -326,7 +396,7 @@ final class WeatherStore {
     func removeLocation(_ location: WeatherLocation) {
         guard !location.isCurrentLocation else { return }
 
-        let wasSelected = snapshot.location.id == location.id
+        let wasSelected = self.location.id == location.id
         savedLocations.removeAll { $0.id == location.id }
         persistLocations()
 
@@ -336,20 +406,24 @@ final class WeatherStore {
     }
 
     func clearRefreshError() {
-        lastRefreshError = nil
+        if lastRefreshError != nil {
+            lastRefreshError = nil
+        }
     }
 
     private func invalidateOutstandingLoad() {
         activeLoad?.cancel()
         activeLoad = nil
         loadGeneration += 1
-        isRefreshing = false
-        isRefreshInFlight = false
+        if isRefreshing { isRefreshing = false }
+        if isRefreshInFlight { isRefreshInFlight = false }
     }
 
     func prepareForInactivity(at date: Date? = nil) {
         inactiveAt = date ?? freshnessPolicy.now()
-        isScreenMasked = true
+        if !isScreenMasked {
+            isScreenMasked = true
+        }
     }
 
     func prepareForActive(at date: Date? = nil) {
@@ -357,24 +431,28 @@ final class WeatherStore {
         if let inactiveAt, freshnessPolicy.isLongResume(since: inactiveAt, now: now) {
             invalidateOutstandingLoad()
             pendingSolarEvents = nil
-            screenState = WeatherScreenState(location: screenState.location)
-            isShowingPlaceholderData = false
-            lastRefreshError = nil
+            applyScreenState(WeatherScreenState(location: location))
+            if isShowingPlaceholderData { isShowingPlaceholderData = false }
+            if lastRefreshError != nil { lastRefreshError = nil }
         } else if usesFreshOnlyState, inactiveAt != nil {
             // A brief interruption keeps only products still inside their reuse
             // caps. The rest show as loading because the activation refresh
             // that follows will check them again.
             let previous = screenState
-            screenState.clearWeather()
-            screenState.identity = previous.identity
-            screenState.routeRevision = previous.routeRevision
-            screenState.timeZoneIdentifier = previous.timeZoneIdentifier
-            screenState.radar = previous.radar
-            retainReusableProducts(from: previous, now: now)
+            var next = previous
+            next.clearWeather()
+            next.identity = previous.identity
+            next.routeRevision = previous.routeRevision
+            next.timeZoneIdentifier = previous.timeZoneIdentifier
+            next.radar = previous.radar
+            retainReusableProducts(from: previous, into: &next, now: now)
+            applyScreenState(next)
         }
         inactiveAt = nil
-        isScreenMasked = false
-        if usesFreshOnlyState, screenState.current.isLoading {
+        if isScreenMasked {
+            isScreenMasked = false
+        }
+        if usesFreshOnlyState, current.isLoading, !isHoldingReveal {
             isHoldingReveal = true
         }
     }
@@ -386,74 +464,77 @@ final class WeatherStore {
     func expireProducts(at date: Date? = nil) -> Bool {
         guard usesFreshOnlyState else { return false }
         let now = date ?? freshnessPolicy.now()
-        let before = screenState
+        var didExpireAnyValue = false
 
-        if case let .available(alerts, metadata) = screenState.alerts {
-            let active = alerts.filter { alert in
+        if case let .available(activeAlerts, metadata) = alerts {
+            let filtered = activeAlerts.filter { alert in
                 alert.expiresAt.map { $0 > now } ?? true
             }
-            if active.count != alerts.count {
-                screenState.alerts = .available(active, metadata)
-                snapshot.alerts = active
+            if filtered.count != activeAlerts.count {
+                alerts = .available(filtered, metadata)
+                if !usesFreshOnlyState {
+                    snapshot.alerts = filtered
+                }
             }
         }
 
-        screenState.current = freshnessPolicy.refreshedState(
-            screenState.current,
-            for: .currentConditions,
-            now: now,
-            scope: .display
-        )
-        screenState.hourly = freshnessPolicy.refreshedState(
-            screenState.hourly,
-            for: .hourlyForecast,
-            now: now,
-            scope: .display
-        )
-        screenState.daily = freshnessPolicy.refreshedState(
-            screenState.daily,
-            for: .dailyForecast,
-            now: now,
-            scope: .display
-        )
-        screenState.alerts = freshnessPolicy.refreshedState(
-            screenState.alerts,
-            for: .alerts,
-            now: now,
-            scope: .display
-        )
-        screenState.minutePrecipitation = freshnessPolicy.refreshedState(
-            screenState.minutePrecipitation,
-            for: .minutePrecipitation,
-            now: now,
-            scope: .display
-        )
-        screenState.uvIndex = freshnessPolicy.refreshedState(
-            screenState.uvIndex,
-            for: .uvIndex,
-            now: now,
-            scope: .display
-        )
-        screenState.solarEvents = freshnessPolicy.refreshedState(
-            screenState.solarEvents,
-            for: .solarEvents,
-            now: now,
-            timeZoneIdentifier: screenState.timeZoneIdentifier,
-            scope: .display
-        )
+        func expire<Value: Equatable & Sendable>(
+            _ keyPath: ReferenceWritableKeyPath<WeatherStore, WeatherProductState<Value>>,
+            product: WeatherProduct,
+            timeZoneIdentifier: String? = nil
+        ) {
+            let existing = self[keyPath: keyPath]
+            let updated = freshnessPolicy.refreshedState(
+                existing,
+                for: product,
+                now: now,
+                timeZoneIdentifier: timeZoneIdentifier,
+                scope: .display
+            )
+            guard updated != existing else { return }
+            self[keyPath: keyPath] = updated
+            if existing.value != nil && updated.value == nil {
+                didExpireAnyValue = true
+            }
+        }
 
-        return (before.current.value != nil && screenState.current.value == nil)
-            || (before.hourly.value != nil && screenState.hourly.value == nil)
-            || (before.daily.value != nil && screenState.daily.value == nil)
-            || (before.alerts.value != nil && screenState.alerts.value == nil)
-            || (before.minutePrecipitation.value != nil && screenState.minutePrecipitation.value == nil)
-            || (before.uvIndex.value != nil && screenState.uvIndex.value == nil)
-            || (before.solarEvents.value != nil && screenState.solarEvents.value == nil)
+        expire(\.current, product: .currentConditions)
+        expire(\.hourly, product: .hourlyForecast)
+        expire(\.daily, product: .dailyForecast)
+        expire(\.alerts, product: .alerts)
+        expire(\.minutePrecipitation, product: .minutePrecipitation)
+        expire(\.uvIndex, product: .uvIndex)
+        expire(\.solarEvents, product: .solarEvents, timeZoneIdentifier: timeZoneIdentifier)
+
+        return didExpireAnyValue
+    }
+
+    private func applyScreenState(_ newValue: WeatherScreenState) {
+        if location != newValue.location { location = newValue.location }
+        if refreshIdentity != newValue.identity { refreshIdentity = newValue.identity }
+        if routeRevision != newValue.routeRevision { routeRevision = newValue.routeRevision }
+        if timeZoneIdentifier != newValue.timeZoneIdentifier {
+            timeZoneIdentifier = newValue.timeZoneIdentifier
+        }
+        if current != newValue.current { current = newValue.current }
+        if hourly != newValue.hourly { hourly = newValue.hourly }
+        if daily != newValue.daily { daily = newValue.daily }
+        if alerts != newValue.alerts { alerts = newValue.alerts }
+        if minutePrecipitation != newValue.minutePrecipitation {
+            minutePrecipitation = newValue.minutePrecipitation
+        }
+        if uvIndex != newValue.uvIndex { uvIndex = newValue.uvIndex }
+        if solarEvents != newValue.solarEvents { solarEvents = newValue.solarEvents }
+        if !radar.isEquivalent(to: newValue.radar) { radar = newValue.radar }
     }
 
     /// Copies products from `previous` that are still inside their reuse caps.
     /// Everything else keeps the loading state it was reset to.
-    private func retainReusableProducts(from previous: WeatherScreenState, now: Date) {
+    private func retainReusableProducts(
+        from previous: WeatherScreenState,
+        into target: inout WeatherScreenState,
+        now: Date
+    ) {
         func reusable<Value>(
             _ state: WeatherProductState<Value>,
             _ product: WeatherProduct
@@ -467,55 +548,57 @@ final class WeatherStore {
             )
         }
 
-        if reusable(previous.current, .currentConditions) { screenState.current = previous.current }
-        if reusable(previous.hourly, .hourlyForecast) { screenState.hourly = previous.hourly }
-        if reusable(previous.daily, .dailyForecast) { screenState.daily = previous.daily }
-        if reusable(previous.alerts, .alerts) { screenState.alerts = previous.alerts }
+        if reusable(previous.current, .currentConditions) { target.current = previous.current }
+        if reusable(previous.hourly, .hourlyForecast) { target.hourly = previous.hourly }
+        if reusable(previous.daily, .dailyForecast) { target.daily = previous.daily }
+        if reusable(previous.alerts, .alerts) { target.alerts = previous.alerts }
         if reusable(previous.minutePrecipitation, .minutePrecipitation) {
-            screenState.minutePrecipitation = previous.minutePrecipitation
+            target.minutePrecipitation = previous.minutePrecipitation
         }
-        if reusable(previous.uvIndex, .uvIndex) { screenState.uvIndex = previous.uvIndex }
+        if reusable(previous.uvIndex, .uvIndex) { target.uvIndex = previous.uvIndex }
         if reusable(previous.solarEvents, .solarEvents) {
-            screenState.solarEvents = previous.solarEvents
-            if screenState.timeZoneIdentifier == nil {
-                screenState.timeZoneIdentifier = previous.timeZoneIdentifier
+            target.solarEvents = previous.solarEvents
+            if target.timeZoneIdentifier == nil {
+                target.timeZoneIdentifier = previous.timeZoneIdentifier
             }
         }
     }
 
     private func resolvePendingProducts(with message: String) {
-        let pendingProducts = snapshot.availability
-            .filter { $0.value.isLoading }
-            .map(\.key)
+        if !usesFreshOnlyState {
+            let pendingProducts = snapshot.availability
+                .filter { $0.value.isLoading }
+                .map(\.key)
 
-        guard !pendingProducts.isEmpty else { return }
+            if !pendingProducts.isEmpty {
+                var updated = snapshot
+                for product in pendingProducts {
+                    updated.availability[product] = .unavailable(message)
+                }
+                snapshot = updated
+            }
+        }
 
-        var updated = snapshot
-        for product in pendingProducts {
-            updated.availability[product] = .unavailable(message)
+        if current.isLoading {
+            current = .unavailable(message)
         }
-        snapshot = updated
-
-        if screenState.current.isLoading {
-            screenState.current = .unavailable(message)
+        if hourly.isLoading {
+            hourly = .unavailable(message)
         }
-        if screenState.hourly.isLoading {
-            screenState.hourly = .unavailable(message)
+        if daily.isLoading {
+            daily = .unavailable(message)
         }
-        if screenState.daily.isLoading {
-            screenState.daily = .unavailable(message)
+        if alerts.isLoading {
+            alerts = .unavailable(message)
         }
-        if screenState.alerts.isLoading {
-            screenState.alerts = .unavailable(message)
+        if minutePrecipitation.isLoading {
+            minutePrecipitation = .unavailable(message)
         }
-        if screenState.minutePrecipitation.isLoading {
-            screenState.minutePrecipitation = .unavailable(message)
+        if uvIndex.isLoading {
+            uvIndex = .unavailable(message)
         }
-        if screenState.uvIndex.isLoading {
-            screenState.uvIndex = .unavailable(message)
-        }
-        if screenState.solarEvents.isLoading {
-            screenState.solarEvents = .unavailable(message)
+        if solarEvents.isLoading {
+            solarEvents = .unavailable(message)
         }
     }
 
@@ -527,49 +610,61 @@ final class WeatherStore {
         _ update: WeatherProductUpdate
     ) {
         guard isRefreshInFlight,
-              update.identity == screenState.identity,
-              update.identity.locationKey == WeatherRequestLocationKey(screenState.location) else {
+              update.identity == refreshIdentity,
+              update.identity.locationKey == WeatherRequestLocationKey(location) else {
             return
         }
 
         let now = freshnessPolicy.now()
         switch update.event {
-        case let .routeRevision(revision, timeZoneIdentifier):
+        case let .routeRevision(revision, newTimeZoneIdentifier):
             // Forecasts from a superseded grid route are discarded; the provider
             // refetches them on the new route. Current conditions come from a
             // station observation and remain valid across a grid remapping.
-            if let currentRevision = screenState.routeRevision,
+            if let currentRevision = routeRevision,
                currentRevision != revision {
-                screenState.hourly = .loading
-                screenState.daily = .loading
-                snapshot.availability[.hourlyForecast] = .loading
-                snapshot.availability[.dailyForecast] = .loading
+                if hourly != .loading { hourly = .loading }
+                if daily != .loading { daily = .loading }
+                if !usesFreshOnlyState {
+                    snapshot.availability[.hourlyForecast] = .loading
+                    snapshot.availability[.dailyForecast] = .loading
+                }
             }
-            screenState.routeRevision = revision
-            screenState.timeZoneIdentifier = timeZoneIdentifier
-            if let pendingSolarEvents, let timeZoneIdentifier {
+            if routeRevision != revision {
+                routeRevision = revision
+            }
+            if timeZoneIdentifier != newTimeZoneIdentifier {
+                timeZoneIdentifier = newTimeZoneIdentifier
+            }
+            if let pendingSolarEvents, let newTimeZoneIdentifier {
                 self.pendingSolarEvents = nil
                 let state = freshnessPolicy.refreshedState(
                     pendingSolarEvents,
                     for: .solarEvents,
                     now: now,
-                    timeZoneIdentifier: timeZoneIdentifier
+                    timeZoneIdentifier: newTimeZoneIdentifier
                 )
-                screenState.solarEvents = state
-                snapshot.solar = state.value
-                snapshot.availability[.solarEvents] = state.availability
+                if solarEvents != state { solarEvents = state }
+                if !usesFreshOnlyState {
+                    snapshot.solar = state.value
+                    snapshot.availability[.solarEvents] = state.availability
+                }
             }
 
         case let .current(incoming):
             let state = usesFreshOnlyState
                 ? freshnessPolicy.refreshedState(incoming, for: .currentConditions, now: now)
                 : incoming
-            screenState.current = state
-            snapshot.availability[.currentConditions] = state.availability
-            if let value = state.value {
-                snapshot.current = value
-                isShowingPlaceholderData = false
-                isRefreshing = false
+            if current != state { current = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.currentConditions] = state.availability
+                if let value = state.value {
+                    snapshot.current = value
+                }
+            }
+            if state.value != nil {
+                if isShowingPlaceholderData { isShowingPlaceholderData = false }
+                if isRefreshing { isRefreshing = false }
             }
 
         case let .hourly(incoming):
@@ -577,12 +672,16 @@ final class WeatherStore {
             let state = usesFreshOnlyState
                 ? freshnessPolicy.refreshedState(incoming, for: .hourlyForecast, now: now)
                 : incoming
-            screenState.hourly = state
-            snapshot.availability[.hourlyForecast] = state.availability
-            if let value = state.value {
-                snapshot.hourly = value
-                isShowingPlaceholderData = false
-                isRefreshing = false
+            if hourly != state { hourly = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.hourlyForecast] = state.availability
+                if let value = state.value {
+                    snapshot.hourly = value
+                }
+            }
+            if state.value != nil {
+                if isShowingPlaceholderData { isShowingPlaceholderData = false }
+                if isRefreshing { isRefreshing = false }
             }
 
         case let .daily(incoming):
@@ -590,45 +689,55 @@ final class WeatherStore {
             let state = usesFreshOnlyState
                 ? freshnessPolicy.refreshedState(incoming, for: .dailyForecast, now: now)
                 : incoming
-            screenState.daily = state
-            snapshot.availability[.dailyForecast] = state.availability
-            if let value = state.value {
-                snapshot.daily = value
-                isShowingPlaceholderData = false
-                isRefreshing = false
+            if daily != state { daily = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.dailyForecast] = state.availability
+                if let value = state.value {
+                    snapshot.daily = value
+                }
+            }
+            if state.value != nil {
+                if isShowingPlaceholderData { isShowingPlaceholderData = false }
+                if isRefreshing { isRefreshing = false }
             }
 
         case let .alerts(incoming):
             let state = usesFreshOnlyState
                 ? freshnessPolicy.refreshedState(incoming, for: .alerts, now: now)
                 : incoming
-            screenState.alerts = state
-            snapshot.availability[.alerts] = state.availability
-            if let value = state.value {
-                snapshot.alerts = value
+            if alerts != state { alerts = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.alerts] = state.availability
+                if let value = state.value {
+                    snapshot.alerts = value
+                }
             }
 
         case let .minutePrecipitation(incoming):
             let state = usesFreshOnlyState
                 ? freshnessPolicy.refreshedState(incoming, for: .minutePrecipitation, now: now)
                 : incoming
-            screenState.minutePrecipitation = state
-            snapshot.availability[.minutePrecipitation] = state.availability
-            if let value = state.value {
-                snapshot.minutePrecipitation = value
+            if minutePrecipitation != state { minutePrecipitation = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.minutePrecipitation] = state.availability
+                if let value = state.value {
+                    snapshot.minutePrecipitation = value
+                }
             }
 
         case let .uvIndex(incoming):
             let state = usesFreshOnlyState
                 ? freshnessPolicy.refreshedState(incoming, for: .uvIndex, now: now)
                 : incoming
-            screenState.uvIndex = state
-            snapshot.availability[.uvIndex] = state.availability
+            if uvIndex != state { uvIndex = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.uvIndex] = state.availability
+            }
 
         case let .solarEvents(incoming):
             if usesFreshOnlyState,
                case .available = incoming,
-               screenState.timeZoneIdentifier == nil {
+               timeZoneIdentifier == nil {
                 pendingSolarEvents = incoming
                 return
             }
@@ -638,28 +747,35 @@ final class WeatherStore {
                     incoming,
                     for: .solarEvents,
                     now: now,
-                    timeZoneIdentifier: screenState.timeZoneIdentifier
+                    timeZoneIdentifier: timeZoneIdentifier
                 )
                 : incoming
-            screenState.solarEvents = state
-            snapshot.availability[.solarEvents] = state.availability
-            snapshot.solar = state.value
+            if solarEvents != state { solarEvents = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.solarEvents] = state.availability
+                snapshot.solar = state.value
+            }
 
         case let .radar(state):
-            screenState.radar = state
-            snapshot.availability[.radar] = state.availability
+            if !radar.isEquivalent(to: state) { radar = state }
+            if !usesFreshOnlyState {
+                snapshot.availability[.radar] = state.availability
+            }
 
         case .terminal:
             if pendingSolarEvents != nil {
                 pendingSolarEvents = nil
-                screenState.solarEvents = .unavailable(
+                let unavailable: WeatherProductState<SolarWeather> = .unavailable(
                     "The local date for sunrise and sunset could not be verified."
                 )
-                snapshot.availability[.solarEvents] = screenState.solarEvents.availability
+                if solarEvents != unavailable { solarEvents = unavailable }
+                if !usesFreshOnlyState {
+                    snapshot.availability[.solarEvents] = unavailable.availability
+                }
             }
             resolvePendingProducts(with: "This weather product did not return a usable result.")
-            isRefreshInFlight = false
-            isRefreshing = false
+            if isRefreshInFlight { isRefreshInFlight = false }
+            if isRefreshing { isRefreshing = false }
             activeLoad = nil
             if !didMarkCoreCompletion {
                 didMarkCoreCompletion = true
@@ -675,12 +791,12 @@ final class WeatherStore {
 
     private func acceptsRouteRevision(_ revision: String?) -> Bool {
         guard let revision else { return true }
-        if let currentRevision = screenState.routeRevision,
+        if let currentRevision = routeRevision,
            currentRevision != revision {
             return false
         }
-        if screenState.routeRevision == nil {
-            screenState.routeRevision = revision
+        if routeRevision == nil {
+            routeRevision = revision
         }
         return true
     }
@@ -688,27 +804,27 @@ final class WeatherStore {
     private func markFreshnessMilestones() {
         guard usesFreshOnlyState else { return }
         let hasFreshSection = [
-            screenState.current.availability,
-            screenState.hourly.availability,
-            screenState.daily.availability,
-            screenState.alerts.availability,
-            screenState.minutePrecipitation.availability,
-            screenState.uvIndex.availability,
-            screenState.solarEvents.availability
+            current.availability,
+            hourly.availability,
+            daily.availability,
+            alerts.availability,
+            minutePrecipitation.availability,
+            uvIndex.availability,
+            solarEvents.availability
         ].contains(.available)
         if hasFreshSection, !didMarkFirstFreshSection {
             didMarkFirstFreshSection = true
             WeatherInstrumentation.mark("First fresh weather section")
         }
-        if screenState.current.availability == .available, !didMarkFreshCurrent {
+        if current.availability == .available, !didMarkFreshCurrent {
             didMarkFreshCurrent = true
             WeatherInstrumentation.mark("First fresh current conditions")
         }
 
-        let coreProductsResolved = !screenState.current.isLoading
-            && !screenState.hourly.isLoading
-            && !screenState.daily.isLoading
-            && !screenState.alerts.isLoading
+        let coreProductsResolved = !current.isLoading
+            && !hourly.isLoading
+            && !daily.isLoading
+            && !alerts.isLoading
         if coreProductsResolved, !didMarkCoreCompletion {
             didMarkCoreCompletion = true
             WeatherInstrumentation.mark("Weather core products complete")

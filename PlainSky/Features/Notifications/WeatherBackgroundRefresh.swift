@@ -22,23 +22,24 @@ enum WeatherBackgroundRefresh {
         await AlertPushRegistration.shared.sync()
         guard AppEnvironment.dataMode != .preview, let place = settings.homePlace else { return }
 
-        // Alerts are fetched on their own so a failed forecast or observation
-        // can never hide an active warning.
-        async let alerts = fetchAlerts(for: place)
         let repository = AppEnvironment.makeLiveRepository(
             includeWeatherKit: AppEnvironment.dataMode == .liveNWSWeatherKit
         )
         let context = WeatherRefreshContext(location: place, trigger: .automatic)
         let collector = WidgetWeatherRefreshCollector(location: place)
+        let alertCapture = AlertCaptureBox()
         try? await repository.updates(for: place, context: context) { update in
             guard update.identity == context.identity else { return }
             collector.receive(update)
+            if case let .alerts(alertState) = update.event, let alerts = alertState.value {
+                alertCapture.alerts = alerts
+            }
         }
         let state = collector.state
         saveWidgetSnapshot(from: state, asOf: Date())
 
         await WeatherNotifier.shared.process(
-            alerts: await alerts,
+            alerts: alertCapture.alerts,
             minutePrecipitation: state.minutePrecipitation.value,
             place: place
         )
@@ -93,9 +94,9 @@ enum WeatherBackgroundRefresh {
             WidgetCenter.shared.reloadTimelines(ofKind: PlainSkyShared.conditionsWidgetKind)
         }
     }
+}
 
-    private static func fetchAlerts(for place: WeatherLocation) async -> [WeatherAlert]? {
-        guard let response = try? await NWSAPIClient().activeAlerts(for: place) else { return nil }
-        return NWSMapper.alerts(collection: response, fetchedAt: Date())
-    }
+@MainActor
+private final class AlertCaptureBox {
+    var alerts: [WeatherAlert]?
 }

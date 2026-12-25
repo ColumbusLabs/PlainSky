@@ -218,7 +218,6 @@ final class LiveWeatherRepository: WeatherRepository {
 
             await emitSupplemental(
                 outcome,
-                location: location,
                 identity: context.identity,
                 onUpdate: onUpdate
             )
@@ -474,70 +473,97 @@ final class LiveWeatherRepository: WeatherRepository {
 
     private func emitSupplemental(
         _ outcome: SupplementalOutcome,
-        location: WeatherLocation,
         identity: WeatherRefreshIdentity,
         onUpdate: WeatherProductUpdateHandler
     ) async {
-        let state: WeatherScreenState
+        let minuteState: WeatherProductState<[MinutePrecipitationSample]>
+        let uvState: WeatherProductState<Int>
+        let solarState: WeatherProductState<SolarWeather>
+
         switch outcome {
         case .loading:
             return
         case let .failure(message):
-            var snapshot = MockWeather.snapshot
-            snapshot.location = location
-            snapshot.minutePrecipitation = []
-            snapshot.solar = nil
-            snapshot.availability[.minutePrecipitation] = .unavailable(message)
-            snapshot.availability[.uvIndex] = .unavailable(message)
-            snapshot.availability[.solarEvents] = .unavailable(message)
-            state = WeatherScreenState(preview: snapshot)
+            minuteState = .unavailable(message)
+            uvState = .unavailable(message)
+            solarState = .unavailable(message)
         case let .success(payload):
-            var availability = payload.availability
-            if availability[.minutePrecipitation] == nil {
-                availability[.minutePrecipitation] = payload.minutePrecipitation.isEmpty
+            let now = Date()
+            let minuteAvailability = payload.availability[.minutePrecipitation] ?? (
+                payload.minutePrecipitation.isEmpty
                     ? .unsupported("Next-hour precipitation is not available for this location.")
                     : .available
-            }
-            if availability[.uvIndex] == nil {
-                availability[.uvIndex] = payload.solar?.uvIndex == nil
-                    ? .unsupported("UV data is not available for this location.")
-                    : .available
-            }
-            if availability[.solarEvents] == nil {
-                let hasSolarEvent = payload.solar?.sunrise != nil || payload.solar?.sunset != nil
-                availability[.solarEvents] = hasSolarEvent
-                    ? .available
-                    : .unsupported("Sunrise and sunset data is not available for this location.")
+            )
+            switch minuteAvailability {
+            case .available:
+                let source = payload.minutePrecipitation.first?.source ?? WeatherSourceMetadata(
+                    provider: .weatherKit,
+                    productName: "Next-hour precipitation",
+                    sourceName: nil,
+                    observedAt: nil,
+                    issuedAt: nil,
+                    validFrom: nil,
+                    validTo: nil,
+                    fetchedAt: now,
+                    expiresAt: nil,
+                    validatedAt: now
+                )
+                minuteState = .available(
+                    payload.minutePrecipitation,
+                    WeatherValidationMetadata(source: source, validatedAt: now)
+                )
+            case let .unsupported(message):
+                minuteState = .unsupported(message)
+            case let .unavailable(message):
+                minuteState = .unavailable(message)
+            case .loading:
+                minuteState = .loading
             }
 
-            var current = payload.currentFallback ?? MockWeather.snapshot.current
-            current.source.validatedAt = Date()
-            let snapshot = WeatherSnapshot(
-                location: location,
-                current: current,
-                hourly: [],
-                daily: [],
-                minutePrecipitation: payload.minutePrecipitation,
-                alerts: [],
-                solar: payload.solar,
-                availability: availability,
-                fetchedAt: Date()
-            )
-            state = WeatherScreenState(preview: snapshot)
+            if let solar = payload.solar {
+                let metadata = WeatherValidationMetadata(source: solar.source, validatedAt: now)
+                uvState = solar.uvIndex.map { .available($0, metadata) }
+                    ?? .unsupported("UV data is not available for this location.")
+                solarState = (solar.sunrise != nil || solar.sunset != nil)
+                    ? .available(solar, metadata)
+                    : .unsupported("Sunrise and sunset are not available for this location.")
+            } else {
+                let uvAvailability = payload.availability[.uvIndex]
+                    ?? .unsupported("UV data is not available for this location.")
+                let solarAvailability = payload.availability[.solarEvents]
+                    ?? .unsupported("Sunrise and sunset data is not available for this location.")
+                uvState = Self.unavailableProductState(from: uvAvailability)
+                solarState = Self.unavailableProductState(from: solarAvailability)
+            }
         }
 
         await onUpdate(WeatherProductUpdate(
             identity: identity,
-            event: .minutePrecipitation(state.minutePrecipitation)
+            event: .minutePrecipitation(minuteState)
         ))
         await onUpdate(WeatherProductUpdate(
             identity: identity,
-            event: .uvIndex(state.uvIndex)
+            event: .uvIndex(uvState)
         ))
         await onUpdate(WeatherProductUpdate(
             identity: identity,
-            event: .solarEvents(state.solarEvents)
+            event: .solarEvents(solarState)
         ))
+    }
+
+    private static func unavailableProductState<Value: Sendable>(
+        from availability: WeatherProductAvailability
+    ) -> WeatherProductState<Value> {
+        switch availability {
+        case .loading:
+            .loading
+        case .available:
+            .unavailable("The provider returned no usable value.")
+        case let .unsupported(message):
+            .unsupported(message)
+        case let .unavailable(message):
+            .unavailable(message)
+        }
     }
 
     private func failureMessage(for error: Error) -> String {

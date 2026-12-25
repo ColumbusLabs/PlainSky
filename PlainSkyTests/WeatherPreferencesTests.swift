@@ -19,10 +19,21 @@ final class WeatherPreferencesTests: XCTestCase {
         preferences.saveSavedLocations([location])
         preferences.saveLastLocation(location)
         preferences.saveUnitSystem(.metric)
+        preferences.saveAppearance(.dark)
 
         XCTAssertEqual(preferences.loadSavedLocations(), [location])
         XCTAssertEqual(preferences.loadLastLocation(), location)
         XCTAssertEqual(preferences.loadUnitSystem(), .metric)
+        XCTAssertEqual(preferences.loadAppearance(), .dark)
+    }
+
+    func testAppearanceModeDisplayNamesAndColorSchemes() {
+        XCTAssertEqual(AppearanceMode.system.displayName, "System")
+        XCTAssertNil(AppearanceMode.system.colorScheme)
+        XCTAssertEqual(AppearanceMode.light.displayName, "Light")
+        XCTAssertEqual(AppearanceMode.light.colorScheme, .light)
+        XCTAssertEqual(AppearanceMode.dark.displayName, "Dark")
+        XCTAssertEqual(AppearanceMode.dark.colorScheme, .dark)
     }
 
     func testMissingPreferencesReturnNilInsteadOfInventingValues() throws {
@@ -35,6 +46,7 @@ final class WeatherPreferencesTests: XCTestCase {
         XCTAssertNil(preferences.loadSavedLocations())
         XCTAssertNil(preferences.loadLastLocation())
         XCTAssertNil(preferences.loadUnitSystem())
+        XCTAssertNil(preferences.loadAppearance())
         XCTAssertNil(preferences.loadCachedSnapshot())
     }
 

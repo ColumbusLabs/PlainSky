@@ -1,4 +1,29 @@
 import Foundation
+import SwiftUI
+
+enum AppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
 
 @MainActor
 struct WeatherPreferences {
@@ -8,6 +33,7 @@ struct WeatherPreferences {
         static let savedLocations = "weather.savedLocations"
         static let lastLocation = "weather.lastLocation"
         static let unitSystem = "weather.unitSystem"
+        static let appearance = "weather.appearance"
         static let cachedSnapshot = "weather.cachedSnapshot"
         static let cachedSnapshotsByLocation = "weather.cachedSnapshotsByLocation"
     }
@@ -47,6 +73,15 @@ struct WeatherPreferences {
 
     func saveUnitSystem(_ unitSystem: WeatherUnitSystem) {
         defaults.set(unitSystem.rawValue, forKey: Key.unitSystem)
+    }
+
+    func loadAppearance() -> AppearanceMode? {
+        guard let rawValue = defaults.string(forKey: Key.appearance) else { return nil }
+        return AppearanceMode(rawValue: rawValue)
+    }
+
+    func saveAppearance(_ appearance: AppearanceMode) {
+        defaults.set(appearance.rawValue, forKey: Key.appearance)
     }
 
     func loadCachedSnapshot() -> WeatherSnapshot? {

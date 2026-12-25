@@ -424,6 +424,48 @@ final class WeatherRepositoryTests: XCTestCase {
         XCTAssertEqual(currents.last?.value?.source.provider, .weatherKit)
     }
 
+    func testUpdatesEmitSupplementalSuccessAndFailureStatesDirectly() async throws {
+        let failureUpdates = try await collectUpdates(LiveWeatherRepository(
+            primary: primaryProvider(),
+            supplemental: ThrowingSupplementalProvider()
+        ))
+
+        XCTAssertTrue(failureUpdates.contains {
+            if case .minutePrecipitation(.unavailable) = $0.event { return true }
+            return false
+        })
+        XCTAssertTrue(failureUpdates.contains {
+            if case .uvIndex(.unavailable) = $0.event { return true }
+            return false
+        })
+        XCTAssertTrue(failureUpdates.contains {
+            if case .solarEvents(.unavailable) = $0.event { return true }
+            return false
+        })
+
+        let successUpdates = try await collectUpdates(LiveWeatherRepository(
+            primary: primaryProvider(),
+            supplemental: FakeSupplementalProvider(payload: SupplementalWeatherPayload(
+                currentFallback: nil,
+                minutePrecipitation: MockWeather.snapshot.minutePrecipitation,
+                solar: MockWeather.snapshot.solar
+            ))
+        ))
+
+        XCTAssertTrue(successUpdates.contains {
+            if case let .minutePrecipitation(.available(samples, _)) = $0.event { return !samples.isEmpty }
+            return false
+        })
+        XCTAssertTrue(successUpdates.contains {
+            if case let .uvIndex(.available(uv, _)) = $0.event { return uv == MockWeather.snapshot.solar?.uvIndex }
+            return false
+        })
+        XCTAssertTrue(successUpdates.contains {
+            if case let .solarEvents(.available(solar, _)) = $0.event { return solar.sunrise != nil }
+            return false
+        })
+    }
+
     private func collectUpdates(
         _ repository: LiveWeatherRepository,
         context: WeatherRefreshContext? = nil
