@@ -3,9 +3,11 @@ import SwiftUI
 struct DayForecastDetailView: View {
     @Environment(WeatherStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .largeTitle) private var heroTempSize: CGFloat = 36
 
     @State private var selectedHour: HourlyForecastItem?
-    @State private var restingOffset: CGFloat?
     @State private var isScrolled = false
 
     let day: DailyForecastItem
@@ -16,85 +18,36 @@ struct DayForecastDetailView: View {
         day.daytimeHigh != nil
     }
 
-    private var matchingHours: [HourlyForecastItem] {
-        (store.screenState.hourly.value ?? []).filter {
-            Calendar.autoupdatingCurrent.isDate($0.date, inSameDayAs: day.date)
+    private func computeMatchingHours() -> [HourlyForecastItem] {
+        guard let hourly = store.hourly.value, !hourly.isEmpty else { return [] }
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: day.date)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
+            return []
         }
+        return hourly.filter { $0.date >= dayStart && $0.date < dayEnd }
     }
 
     var body: some View {
+        let matchingHours = computeMatchingHours()
+
         ZStack(alignment: .top) {
             WeatherBackdrop(
                 style: .forConditions(day.daytimeCondition, isDaytime: hasDaytime)
             )
 
-            ScrollView {
-                LazyVStack(spacing: WeatherTheme.sectionSpacing) {
-                    hero
-                        .padding(.bottom, 10)
-
-                    if hasDaytime {
-                        ForecastPeriodCard(
-                            title: "Daytime",
-                            description: day.daytimeDescription,
-                            condition: day.daytimeCondition,
-                            isDaytime: true,
-                            temperatureLabel: "High",
-                            temperature: day.daytimeHigh,
-                            precipitationChance: day.daytimePrecipitationChance,
-                            wind: day.windDescription,
-                            unitSystem: store.unitSystem
-                        )
-                    }
-
-                    if let nightDescription = day.nighttimeDescription {
-                        ForecastPeriodCard(
-                            title: "Overnight",
-                            description: nightDescription,
-                            condition: day.nighttimeCondition ?? .mostlyClear,
-                            isDaytime: false,
-                            temperatureLabel: "Low",
-                            temperature: day.overnightLow,
-                            precipitationChance: day.nighttimePrecipitationChance,
-                            wind: day.nighttimeWindDescription ?? day.windDescription,
-                            unitSystem: store.unitSystem
-                        )
-                    }
-
-                    if !matchingHours.isEmpty {
-                        hoursCard
-                    }
+            scrollContent(matchingHours: matchingHours)
+                .scrollIndicators(.hidden)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    DetailNavigationBar(
+                        title: "Day Forecast",
+                        backTitle: "Forecast",
+                        isScrolled: isScrolled,
+                        onBack: { dismiss() }
+                    )
                 }
-                .padding(.horizontal, WeatherTheme.horizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, 24)
-                .background(alignment: .top) {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: ScrollOffsetKey.self,
-                            value: proxy.frame(in: .named(scrollSpace)).minY
-                        )
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                DetailNavigationBar(
-                    title: "Day Forecast",
-                    backTitle: "Forecast",
-                    isScrolled: isScrolled,
-                    onBack: { dismiss() }
-                )
-            }
         }
         .coordinateSpace(name: scrollSpace)
-        .onPreferenceChange(ScrollOffsetKey.self) { offset in
-            let resting = restingOffset ?? offset
-            if restingOffset == nil {
-                restingOffset = offset
-            }
-            isScrolled = offset < resting - 6
-        }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $selectedHour) { hour in
             HourlyForecastDetailSheet(item: hour)
@@ -103,29 +56,100 @@ struct DayForecastDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func scrollContent(matchingHours: [HourlyForecastItem]) -> some View {
+        let content = ScrollView {
+            LazyVStack(spacing: WeatherTheme.sectionSpacing) {
+                hero
+                    .padding(.bottom, 10)
+
+                if hasDaytime {
+                    ForecastPeriodCard(
+                        title: "Daytime",
+                        description: day.daytimeDescription,
+                        condition: day.daytimeCondition,
+                        isDaytime: true,
+                        temperatureLabel: "High",
+                        temperature: day.daytimeHigh,
+                        precipitationChance: day.daytimePrecipitationChance,
+                        wind: day.windDescription,
+                        unitSystem: store.unitSystem
+                    )
+                }
+
+                if let nightDescription = day.nighttimeDescription {
+                    ForecastPeriodCard(
+                        title: "Overnight",
+                        description: nightDescription,
+                        condition: day.nighttimeCondition ?? .mostlyClear,
+                        isDaytime: false,
+                        temperatureLabel: "Low",
+                        temperature: day.overnightLow,
+                        precipitationChance: day.nighttimePrecipitationChance,
+                        wind: day.nighttimeWindDescription,
+                        unitSystem: store.unitSystem
+                    )
+                }
+
+                if !matchingHours.isEmpty {
+                    hoursCard(hours: matchingHours)
+                }
+            }
+            .padding(.horizontal, WeatherTheme.horizontalPadding)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+            .background(alignment: .top) {
+                if #unavailable(iOS 18.0) {
+                    ScrollThresholdProbe(coordinateSpaceName: scrollSpace)
+                }
+            }
+        }
+
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top > 6
+                } action: { _, scrolled in
+                    isScrolled = scrolled
+                }
+        } else {
+            content
+                .onPreferenceChange(IsScrolledPreferenceKey.self) { scrolled in
+                    isScrolled = scrolled
+                }
+        }
+    }
+
     private var hero: some View {
         let dayName = hasDaytime || !Calendar.autoupdatingCurrent.isDateInToday(day.date)
             ? day.date.formatted(.dateTime.weekday(.wide))
             : "Tonight"
 
-        return HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(dayName),\n\(day.date.formatted(.dateTime.month(.wide).day()))")
-                    .font(.largeTitle.weight(.bold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    heroTitleBlock(dayName: dayName)
 
-                Text(day.daytimeCondition.displayName(isDaytime: hasDaytime))
-                    .font(.title3.weight(.semibold))
-            }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 8) {
-                if hasDaytime {
-                    heroTemperature(day.daytimeHigh, label: "High")
+                    HStack(spacing: 20) {
+                        if hasDaytime {
+                            heroTemperature(day.daytimeHigh, label: "High", alignment: .leading)
+                        }
+                        heroTemperature(day.overnightLow, label: "Low", alignment: .leading)
+                    }
                 }
-                heroTemperature(day.overnightLow, label: "Low")
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    heroTitleBlock(dayName: dayName)
+
+                    Spacer(minLength: 8)
+
+                    VStack(alignment: .trailing, spacing: 8) {
+                        if hasDaytime {
+                            heroTemperature(day.daytimeHigh, label: "High", alignment: .trailing)
+                        }
+                        heroTemperature(day.overnightLow, label: "Low", alignment: .trailing)
+                    }
+                }
             }
         }
         .foregroundStyle(WeatherTheme.heroText)
@@ -134,55 +158,99 @@ struct DayForecastDetailView: View {
         .padding(.top, 4)
     }
 
-    private func heroTemperature(_ value: Double?, label: String) -> some View {
-        VStack(alignment: .trailing, spacing: 0) {
+    private func heroTitleBlock(dayName: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(dayName),\n\(day.date.formatted(.dateTime.month(.wide).day()))")
+                .font(.largeTitle.weight(.bold))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            Text(day.daytimeCondition.displayName(isDaytime: hasDaytime))
+                .font(.title3.weight(.semibold))
+        }
+    }
+
+    private func heroTemperature(
+        _ value: Double?,
+        label: String,
+        alignment: HorizontalAlignment
+    ) -> some View {
+        VStack(alignment: alignment, spacing: 0) {
             Text(WeatherFormatters.temperature(value, unitSystem: store.unitSystem))
-                .font(.system(size: 36, weight: .semibold))
+                .font(.system(size: heroTempSize, weight: .semibold))
                 .monospacedDigit()
 
             Text(label)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(WeatherTheme.heroSecondaryText)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            value != nil
+                ? "\(label) \(WeatherFormatters.temperature(value, unitSystem: store.unitSystem))"
+                : "\(label) unavailable"
+        )
     }
 
-    private var hoursCard: some View {
-        WeatherCard(padding: 12) {
+    private func hoursCard(hours: [HourlyForecastItem]) -> some View {
+        let daylightWindow = WeatherDaylight.Window(solar: store.solarEvents.value)
+
+        return WeatherCard(padding: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 SectionHeader(title: "Hours")
                     .padding(.horizontal, 4)
                     .padding(.bottom, 4)
 
-                ForEach(matchingHours) { hour in
+                ForEach(hours) { hour in
+                    let isDaytime = daylightWindow.isDaytime(hour.date)
                     Button {
                         selectedHour = hour
                     } label: {
                         DayHourRow(
                             item: hour,
-                            isDaytime: WeatherDaylight.isDaytime(
-                                hour.date,
-                                solar: store.screenState.solarEvents.value
-                            ),
+                            isDaytime: isDaytime,
                             unitSystem: store.unitSystem
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityHint("Opens hour details")
                 }
             }
         }
     }
 }
 
-private struct ScrollOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
+private struct IsScrolledPreferenceKey: PreferenceKey {
+    static let defaultValue = false
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = nextValue()
     }
 }
 
+private struct ScrollThresholdProbe: View {
+    let coordinateSpaceName: String
+    @State private var restingMinY: CGFloat?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let minY = proxy.frame(in: .named(coordinateSpaceName)).minY
+            let resting = restingMinY ?? minY
+            Color.clear
+                .preference(key: IsScrolledPreferenceKey.self, value: minY < resting - 6)
+                .onAppear {
+                    if restingMinY == nil {
+                        restingMinY = minY
+                    }
+                }
+        }
+    }
+}
+
 private struct DetailNavigationBar: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let title: String
     let backTitle: String
     let isScrolled: Bool
@@ -192,33 +260,43 @@ private struct DetailNavigationBar: View {
         isScrolled ? WeatherTheme.primaryText : WeatherTheme.heroText
     }
 
+    private var usesCompactBar: Bool {
+        dynamicTypeSize >= .xxLarge
+    }
+
     var body: some View {
-        ZStack {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(foreground)
-                .accessibilityAddTraits(.isHeader)
+        Group {
+            if usesCompactBar {
+                HStack(spacing: 8) {
+                    backButton(showsTitle: !dynamicTypeSize.isAccessibilitySize)
 
-            HStack {
-                Button(action: onBack) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.body.weight(.semibold))
-                        Text(backTitle)
-                            .font(.body.weight(.medium))
-                    }
-                    .foregroundStyle(isScrolled ? WeatherTheme.accent : WeatherTheme.heroText)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityAddTraits(.isHeader)
+
+                    Spacer(minLength: 0)
                 }
-                .accessibilityLabel("Back to \(backTitle)")
+            } else {
+                ZStack {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
 
-                Spacer()
+                    HStack {
+                        backButton(showsTitle: true)
+                        Spacer()
+                    }
+                }
             }
         }
-        .shadow(color: isScrolled ? .clear : WeatherTheme.primaryText.opacity(0.25), radius: 6, y: 1)
+        .shadow(color: isScrolled ? .clear : WeatherTheme.skyScrim.opacity(0.35), radius: 6, y: 1)
         .padding(.horizontal, WeatherTheme.horizontalPadding)
-        .frame(height: 44)
+        .frame(minHeight: 44)
         .frame(maxWidth: .infinity)
         .background {
             Rectangle()
@@ -231,11 +309,31 @@ private struct DetailNavigationBar: View {
                 .ignoresSafeArea(edges: .top)
                 .opacity(isScrolled ? 1 : 0)
         }
-        .animation(.easeOut(duration: 0.18), value: isScrolled)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isScrolled)
+    }
+
+    private func backButton(showsTitle: Bool) -> some View {
+        Button(action: onBack) {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left")
+                    .font(.body.weight(.semibold))
+                if showsTitle {
+                    Text(backTitle)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(isScrolled ? WeatherTheme.accent : WeatherTheme.heroText)
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Back to \(backTitle)")
     }
 }
 
 private struct ForecastPeriodCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let title: String
     let description: String
     let condition: WeatherCondition
@@ -245,6 +343,10 @@ private struct ForecastPeriodCard: View {
     let precipitationChance: Double?
     let wind: String?
     let unitSystem: WeatherUnitSystem
+
+    private var stacksFacts: Bool {
+        dynamicTypeSize >= .xLarge
+    }
 
     var body: some View {
         WeatherCard {
@@ -274,44 +376,87 @@ private struct ForecastPeriodCard: View {
                 Divider()
                     .overlay(WeatherTheme.divider)
 
-                HStack(spacing: 0) {
-                    ForecastFact(
-                        label: temperatureLabel,
-                        value: WeatherFormatters.temperature(temperature, unitSystem: unitSystem),
-                        icon: nil
-                    )
-
-                    factDivider
-
-                    ForecastFact(
-                        label: "Precipitation chance",
-                        value: WeatherFormatters.percent(precipitationChance),
-                        icon: nil
-                    )
-
-                    if let wind {
-                        factDivider
-
-                        ForecastFact(label: "Wind", value: wind, icon: "wind")
-                            .layoutPriority(1)
+                if stacksFacts {
+                    VStack(alignment: .leading, spacing: 10) {
+                        temperatureFact
+                        horizontalDivider
+                        precipitationFact
+                        if let wind {
+                            horizontalDivider
+                            windFact(wind)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        temperatureFact
+                        verticalDivider
+                        precipitationFact
+                        if let wind {
+                            verticalDivider
+                            windFact(wind)
+                                .layoutPriority(1)
+                        }
                     }
                 }
             }
         }
     }
 
-    private var factDivider: some View {
+    private var temperatureFact: some View {
+        ForecastFact(
+            label: temperatureLabel,
+            accessibilityLabel: temperatureLabel,
+            value: WeatherFormatters.temperature(temperature, unitSystem: unitSystem),
+            accessibilityValue: temperature.map {
+                WeatherFormatters.temperature($0, unitSystem: unitSystem)
+            } ?? "unavailable",
+            icon: nil,
+            isStacked: stacksFacts
+        )
+    }
+
+    private var precipitationFact: some View {
+        ForecastFact(
+            label: "Precip",
+            accessibilityLabel: "Precipitation chance",
+            value: WeatherFormatters.percent(precipitationChance),
+            accessibilityValue: precipitationChance.map(WeatherFormatters.percent) ?? "unavailable",
+            icon: nil,
+            isStacked: stacksFacts
+        )
+    }
+
+    private func windFact(_ wind: String) -> some View {
+        ForecastFact(
+            label: "Wind",
+            accessibilityLabel: "Wind",
+            value: wind,
+            accessibilityValue: wind,
+            icon: "wind",
+            isStacked: stacksFacts
+        )
+    }
+
+    private var verticalDivider: some View {
         Rectangle()
             .fill(WeatherTheme.divider)
             .frame(width: 1, height: 36)
             .padding(.horizontal, 10)
     }
+
+    private var horizontalDivider: some View {
+        Divider()
+            .overlay(WeatherTheme.divider)
+    }
 }
 
 private struct ForecastFact: View {
     let label: String
+    let accessibilityLabel: String
     let value: String
+    let accessibilityValue: String
     let icon: String?
+    let isStacked: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -324,60 +469,126 @@ private struct ForecastFact: View {
                     Image(systemName: icon)
                         .font(.subheadline)
                         .foregroundStyle(WeatherTheme.accent)
+                        .accessibilityHidden(true)
                 }
 
                 Text(value)
                     .font(.headline)
                     .foregroundStyle(WeatherTheme.primaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    .lineLimit(isStacked ? 2 : 1)
+                    .minimumScaleFactor(isStacked ? 0.85 : 0.75)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(accessibilityLabel), \(accessibilityValue)")
     }
 }
 
 private struct DayHourRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .subheadline) private var timeWidth: CGFloat = 56
+    @ScaledMetric(relativeTo: .subheadline) private var tempWidth: CGFloat = 44
+
     let item: HourlyForecastItem
     let isDaytime: Bool
     let unitSystem: WeatherUnitSystem
 
+    private var timeText: String {
+        WeatherFormatters.hourLabel(item.date)
+    }
+
+    private var tempText: String {
+        WeatherFormatters.temperature(item.temperature, unitSystem: unitSystem)
+    }
+
+    private var conditionName: String {
+        item.condition.displayName(isDaytime: isDaytime)
+    }
+
+    private var accessibilitySummary: String {
+        let precipText = item.precipitationChance.map(WeatherFormatters.percent) ?? "unavailable"
+        return "\(timeText), \(conditionName), \(tempText), precipitation chance \(precipText)"
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Text(WeatherFormatters.hourLabel(item.date))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(WeatherTheme.primaryText)
-                .frame(width: 56, alignment: .leading)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Text(timeText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(WeatherTheme.primaryText)
 
-            ConditionIcon(
-                condition: item.condition,
-                isDaytime: isDaytime,
-                size: 20,
-                precipitationChance: item.precipitationChance
-            )
-            .frame(width: 28)
+                        Spacer(minLength: 8)
 
-            Text(WeatherFormatters.temperature(item.temperature, unitSystem: unitSystem))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(WeatherTheme.primaryText)
-                .frame(width: 44, alignment: .leading)
+                        ConditionIcon(
+                            condition: item.condition,
+                            isDaytime: isDaytime,
+                            size: 22,
+                            precipitationChance: item.precipitationChance
+                        )
 
-            PrecipitationChanceLabel(chance: item.precipitationChance, showsIcon: false)
-                .foregroundStyle(WeatherTheme.secondaryText)
-                .font(.caption.weight(.medium))
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(WeatherTheme.tertiaryText)
+                            .accessibilityHidden(true)
+                    }
 
-            Spacer(minLength: 0)
+                    HStack(spacing: 14) {
+                        Text(tempText)
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(WeatherTheme.primaryText)
 
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(WeatherTheme.tertiaryText)
+                        PrecipitationChanceLabel(chance: item.precipitationChance, showsIcon: true)
+                            .foregroundStyle(WeatherTheme.secondaryText)
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Text(timeText)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(WeatherTheme.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minWidth: timeWidth, alignment: .leading)
+
+                    ConditionIcon(
+                        condition: item.condition,
+                        isDaytime: isDaytime,
+                        size: 20,
+                        precipitationChance: item.precipitationChance
+                    )
+                    .frame(width: 28)
+
+                    Text(tempText)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(WeatherTheme.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minWidth: tempWidth, alignment: .leading)
+
+                    PrecipitationChanceLabel(chance: item.precipitationChance, showsIcon: false)
+                        .foregroundStyle(WeatherTheme.secondaryText)
+                        .font(.caption.weight(.medium))
+
+                    Spacer(minLength: 0)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(WeatherTheme.tertiaryText)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .frame(minHeight: 44)
         .weatherInsetSurface(cornerRadius: 12)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens hour details")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
     }
 }

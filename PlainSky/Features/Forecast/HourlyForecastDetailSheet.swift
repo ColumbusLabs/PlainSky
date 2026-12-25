@@ -3,8 +3,15 @@ import SwiftUI
 struct HourlyForecastDetailSheet: View {
     @Environment(WeatherStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .largeTitle) private var heroTempSize: CGFloat = 36
 
     let item: HourlyForecastItem
+
+    private var isDaytime: Bool {
+        WeatherDaylight.isDaytime(item.date, solar: store.solarEvents.value)
+    }
 
     var body: some View {
         NavigationStack {
@@ -16,7 +23,7 @@ struct HourlyForecastDetailSheet: View {
                         hero
 
                         WeatherCard {
-                            VStack(spacing: 0) {
+                            VStack(alignment: .leading, spacing: 0) {
                                 SectionHeader(title: "Details")
                                     .padding(.bottom, 8)
 
@@ -63,6 +70,9 @@ struct HourlyForecastDetailSheet: View {
                                         unitSystem: store.unitSystem
                                     )
                                 )
+                                divider
+                                SourceFreshnessView(metadata: item.source)
+                                    .padding(.top, 12)
                             }
                         }
                     }
@@ -84,11 +94,13 @@ struct HourlyForecastDetailSheet: View {
     }
 
     private var hero: some View {
-        WeatherCard {
+        let conditionName = item.condition.displayName(isDaytime: isDaytime)
+
+        return WeatherCard {
             HStack(spacing: 16) {
                 ConditionIcon(
                     condition: item.condition,
-                    isDaytime: WeatherDaylight.isDaytime(item.date, solar: store.screenState.solarEvents.value),
+                    isDaytime: isDaytime,
                     size: 38,
                     precipitationChance: item.precipitationChance
                 )
@@ -101,16 +113,18 @@ struct HourlyForecastDetailSheet: View {
                             unitSystem: store.unitSystem
                         )
                     )
-                    .font(.system(size: 36, weight: .semibold, design: .rounded))
+                    .font(.system(size: heroTempSize, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(WeatherTheme.primaryText)
 
-                    Text(item.date.formatted(date: .omitted, time: .shortened))
-                        .font(.subheadline)
+                    Text(conditionName)
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(WeatherTheme.secondaryText)
                 }
 
                 Spacer()
             }
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -120,18 +134,35 @@ struct HourlyForecastDetailSheet: View {
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(WeatherTheme.secondaryText)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(WeatherTheme.secondaryText)
 
-            Spacer()
+                    Text(value)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(WeatherTheme.primaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(WeatherTheme.secondaryText)
 
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(WeatherTheme.primaryText)
-                .multilineTextAlignment(.trailing)
+                    Spacer()
+
+                    Text(value)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(WeatherTheme.primaryText)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
         }
         .padding(.vertical, 10)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label), \(value == "—" ? "unavailable" : value)")
     }
 }

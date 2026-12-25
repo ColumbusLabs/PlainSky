@@ -28,7 +28,7 @@ struct DailyForecastList: View {
                     if index < items.count - 1 {
                         Divider()
                             .overlay(WeatherTheme.divider)
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, 16)
                     }
                 }
             }
@@ -39,6 +39,10 @@ struct DailyForecastList: View {
 private struct DailyForecastRow: View {
     @Environment(WeatherStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .subheadline) private var dayWidth: CGFloat = 52
+    @ScaledMetric(relativeTo: .subheadline) private var tempColumnWidth: CGFloat = 32
+    @ScaledMetric(relativeTo: .caption) private var precipColumnWidth: CGFloat = 40
 
     let item: DailyForecastItem
 
@@ -58,16 +62,28 @@ private struct DailyForecastRow: View {
         WeatherFormatters.temperature(item.overnightLow, unitSystem: store.unitSystem)
     }
 
-    private var dayChance: String {
-        WeatherFormatters.percent(hasDaytime ? item.daytimePrecipitationChance : nil)
-    }
-
-    private var nightChance: String {
-        WeatherFormatters.percent(item.nighttimePrecipitationChance)
-    }
-
     private var daytimeChance: Double? {
         hasDaytime ? item.daytimePrecipitationChance : nil
+    }
+
+    private var accessibilitySummary: String {
+        let dayTitle = WeatherFormatters.fullForecastDay(item.date, hasDaytimePeriod: hasDaytime)
+        let dateTitle = WeatherFormatters.monthDay(item.date)
+        let lowLabel = item.overnightLow != nil ? low : "unavailable"
+        let nightPrecipLabel = item.nighttimePrecipitationChance.map(WeatherFormatters.percent)
+            ?? "unavailable"
+
+        if hasDaytime {
+            let dayPrecipLabel = item.daytimePrecipitationChance.map(WeatherFormatters.percent)
+                ?? "unavailable"
+            return "\(dayTitle), \(dateTitle). \(conditionName). " +
+                "High \(high), low \(lowLabel). " +
+                "Day precipitation \(dayPrecipLabel), night precipitation \(nightPrecipLabel)."
+        }
+
+        return "\(dayTitle), \(dateTitle). \(conditionName). " +
+            "Low \(lowLabel). " +
+            "Night precipitation \(nightPrecipLabel)."
     }
 
     var body: some View {
@@ -78,74 +94,80 @@ private struct DailyForecastRow: View {
                 standardLayout
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(WeatherFormatters.fullForecastDay(item.date, hasDaytimePeriod: hasDaytime)), " +
-            "\(WeatherFormatters.monthDay(item.date)). \(conditionName). " +
-            "High \(high), low \(low). " +
-            "Day precipitation \(dayChance), night precipitation \(nightChance)."
-        )
+        .accessibilityLabel(accessibilitySummary)
         .accessibilityHint("Opens day details")
     }
 
     private var standardLayout: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             dayLabel
-                .frame(width: 48, alignment: .leading)
+                .frame(width: dayWidth, alignment: .leading)
 
-            ConditionIcon(condition: item.daytimeCondition, isDaytime: hasDaytime, size: 26)
-                .frame(width: 30)
+            ConditionIcon(condition: item.daytimeCondition, isDaytime: hasDaytime, size: 25)
+                .frame(width: 28)
 
             if dynamicTypeSize < .xLarge {
                 Text(conditionName)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(WeatherTheme.secondaryText)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
             }
 
-            temperatureColumn(value: high, label: "H", color: WeatherTheme.primaryText)
-            temperatureColumn(value: low, label: "L", color: WeatherTheme.secondaryText)
+            HStack(spacing: 6) {
+                temperatureColumn(value: high, label: "H", color: WeatherTheme.primaryText)
+                temperatureColumn(value: low, label: "L", color: WeatherTheme.secondaryText)
+            }
 
-            precipitationColumn(chance: daytimeChance, label: "Day")
-                .padding(.leading, 2)
+            HStack(spacing: 6) {
+                precipitationColumn(chance: daytimeChance, label: "Day")
 
-            Rectangle()
-                .fill(WeatherTheme.divider)
-                .frame(width: 1, height: 30)
+                Rectangle()
+                    .fill(WeatherTheme.divider)
+                    .frame(width: 1, height: 26)
 
-            precipitationColumn(chance: item.nighttimePrecipitationChance, label: "Night")
+                precipitationColumn(chance: item.nighttimePrecipitationChance, label: "Night")
+            }
+            .padding(.leading, 4)
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(WeatherTheme.tertiaryText)
+                .accessibilityHidden(true)
         }
     }
 
     private var stackedLayout: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 10) {
                 dayLabel
-                Spacer()
+                Spacer(minLength: 8)
                 ConditionIcon(condition: item.daytimeCondition, isDaytime: hasDaytime, size: 30)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(WeatherTheme.tertiaryText)
+                    .accessibilityHidden(true)
             }
 
             Text(conditionName)
                 .font(.subheadline)
                 .foregroundStyle(WeatherTheme.secondaryText)
 
-            Text("H \(high)  L \(low)")
+            Text(hasDaytime ? "H \(high)  L \(low)" : "L \(low)")
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(WeatherTheme.primaryText)
 
             HStack(alignment: .top, spacing: 16) {
-                precipitationColumn(chance: daytimeChance, label: "Day")
+                if hasDaytime {
+                    precipitationColumn(chance: daytimeChance, label: "Day")
+                }
                 precipitationColumn(chance: item.nighttimePrecipitationChance, label: "Night")
             }
         }
@@ -166,7 +188,7 @@ private struct DailyForecastRow: View {
     }
 
     private func temperatureColumn(value: String, label: String, color: Color) -> some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 2) {
             Text(value)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(color)
@@ -175,11 +197,11 @@ private struct DailyForecastRow: View {
                 .font(.caption2)
                 .foregroundStyle(WeatherTheme.tertiaryText)
         }
-        .frame(minWidth: 30)
+        .frame(minWidth: tempColumnWidth)
     }
 
     private func precipitationColumn(chance: Double?, label: String) -> some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 2) {
             PrecipitationChanceLabel(chance: chance)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(WeatherTheme.accent)
@@ -188,7 +210,7 @@ private struct DailyForecastRow: View {
                 .font(.caption2)
                 .foregroundStyle(WeatherTheme.tertiaryText)
         }
-        .frame(minWidth: 38)
+        .frame(minWidth: precipColumnWidth)
         .lineLimit(1)
     }
 }
