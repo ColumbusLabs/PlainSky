@@ -44,6 +44,44 @@ final class NWSParsingTests: XCTestCase {
         XCTAssertEqual(series.value(at: target), 20)
     }
 
+    func testParsedGridSeriesBinarySearchHandlesUnsortedGapsBoundariesAndNulls() throws {
+        let series = NWSGridValueSeries(
+            uom: "wmoUnit:degC",
+            values: [
+                NWSGridValue(validTime: "2026-09-19T21:00:00-04:00/PT2H", value: 18),
+                NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT2H", value: 22),
+                NWSGridValue(validTime: "2026-09-19T20:00:00-04:00/PT1H", value: nil),
+                NWSGridValue(validTime: "2026-09-20T00:00:00-04:00/PT1H", value: 15)
+            ]
+        )
+        let parsed = NWSParsedGridSeries(series)
+
+        XCTAssertNil(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T17:59:59-04:00"))))
+        XCTAssertEqual(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T18:00:00-04:00"))), 22)
+        XCTAssertEqual(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T19:30:00-04:00"))), 22)
+        XCTAssertNil(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T20:00:00-04:00"))))
+        XCTAssertEqual(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T21:00:00-04:00"))), 18)
+        XCTAssertEqual(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T22:59:59-04:00"))), 18)
+        // Gap between 23:00 and 00:00
+        XCTAssertNil(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T23:00:00-04:00"))))
+        XCTAssertNil(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T23:30:00-04:00"))))
+        XCTAssertEqual(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-20T00:00:00-04:00"))), 15)
+        XCTAssertNil(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-20T01:00:00-04:00"))))
+    }
+
+    func testParsedGridSeriesHandlesOverlappingIntervals() throws {
+        let series = NWSGridValueSeries(
+            uom: "wmoUnit:degC",
+            values: [
+                NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT3H", value: 10),
+                NWSGridValue(validTime: "2026-09-19T19:00:00-04:00/PT1H", value: 20)
+            ]
+        )
+        let parsed = NWSParsedGridSeries(series)
+
+        XCTAssertEqual(parsed.value(at: try XCTUnwrap(NWSParsing.date("2026-09-19T20:30:00-04:00"))), 10)
+    }
+
     func testUnitConversionsUseCanonicalUSBasis() throws {
         XCTAssertEqual(
             try XCTUnwrap(

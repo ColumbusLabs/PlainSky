@@ -25,6 +25,29 @@ final class HTTPClientPolicyTests: XCTestCase {
         XCTAssertEqual(RevalidationURLProtocol.requestCount, 1)
     }
 
+    func testRetryAfterHTTPDateExceedingDeadlineIsNotAttempted() async throws {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss 'GMT'"
+        let futureHeader = formatter.string(from: Date().addingTimeInterval(60))
+
+        RevalidationURLProtocol.handler = { _ in
+            (429, ["Retry-After": futureHeader], Data())
+        }
+        let client = URLSessionHTTPClient(session: Self.session(), retryDelay: .seconds(0))
+        let context = Self.context(deadlineAfter: .seconds(1))
+
+        do {
+            _ = try await client.data(for: Self.request(), context: context)
+            XCTFail("Expected the rate limit response to be surfaced.")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .httpStatus(429))
+        }
+
+        XCTAssertEqual(RevalidationURLProtocol.requestCount, 1)
+    }
+
     func testRetryAfterWithinDeadlineAllowsOnlyOneRetry() async throws {
         let client = URLSessionHTTPClient(session: Self.session(), retryDelay: .seconds(0))
         var request = Self.request()

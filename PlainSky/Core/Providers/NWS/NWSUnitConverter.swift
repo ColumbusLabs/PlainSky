@@ -81,6 +81,10 @@ enum NWSUnitConverter {
         }
     }
 
+    private static let legacySpeedRegex = try? NSRegularExpression(
+        pattern: #"^([0-9]+(?:\.[0-9]+)?)\s*(mph|kt|kts|knots?|km/h|m/s)$"#
+    )
+
     static func exactLegacySpeedMPH(_ text: String) -> Double? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -90,8 +94,7 @@ enum NWSUnitConverter {
             return nil
         }
 
-        let pattern = #"^([0-9]+(?:\.[0-9]+)?)\s*(mph|kt|kts|knots?|km/h|m/s)$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = legacySpeedRegex,
               let match = regex.firstMatch(
                 in: trimmed,
                 range: NSRange(trimmed.startIndex..., in: trimmed)

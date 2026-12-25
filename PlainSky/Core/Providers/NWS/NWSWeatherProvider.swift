@@ -104,7 +104,7 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
                 var activeRevision: String?
                 var deliveredRevisions: [NWSRouteProduct: String] = [:]
                 var refetchedProducts = Set<NWSRouteProduct>()
-                var hourly: (response: NWSForecastResponse, items: [HourlyForecastItem], sourceName: String)?
+                var hourly: [HourlyForecastItem]?
                 var grid: NWSGridpointProperties?
 
                 for await result in group {
@@ -224,8 +224,8 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
                             event: .daily(state)
                         ))
 
-                    case let .hourly(response, items, sourceName, revision, validatedAt):
-                        hourly = (response, items, sourceName)
+                    case let .hourly(items, revision, validatedAt):
+                        hourly = items
                         await onUpdate(WeatherProductUpdate(
                             identity: identity,
                             sourceRevision: revision,
@@ -237,10 +237,8 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
                         ))
                         if let grid {
                             await publishEnrichedHourly(
-                                response: response,
                                 base: items,
                                 grid: grid,
-                                sourceName: sourceName,
                                 revision: revision,
                                 onUpdate: onUpdate,
                                 identity: identity
@@ -259,10 +257,8 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
                         grid = value
                         if let hourly {
                             await publishEnrichedHourly(
-                                response: hourly.response,
-                                base: hourly.items,
+                                base: hourly,
                                 grid: value,
-                                sourceName: hourly.sourceName,
                                 revision: revision,
                                 onUpdate: onUpdate,
                                 identity: identity
@@ -368,7 +364,7 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
                         fetchedAt: validatedAt
                     )
                 }
-                return .hourly(response, items, sourceName, revision, validatedAt)
+                return .hourly(items, revision, validatedAt)
             }
 
         case .grid:
@@ -559,31 +555,15 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
     }
 
     private func publishEnrichedHourly(
-        response: NWSForecastResponse,
         base: [HourlyForecastItem],
         grid: NWSGridpointProperties,
-        sourceName: String,
         revision: String,
         onUpdate: @escaping WeatherProductUpdateHandler,
         identity: WeatherRefreshIdentity
     ) async {
         let enriched = WeatherInstrumentation.measure("NWS hourly enrichment mapping") {
-            NWSMapper.hourlyForecast(
-                response: response,
-                grid: grid,
-                sourceName: sourceName,
-                fetchedAt: now()
-            )
+            NWSMapper.enrichHourly(base, with: grid)
         }
-        let stableItems = NWSMapper.preservingHourlyIdentity(from: base, in: enriched)
-            .map { item in
-                guard let baseItem = base.first(where: { $0.date == item.date }) else {
-                    return item
-                }
-                var item = item
-                item.source = baseItem.source
-                return item
-            }
         let validatedAt = base.first?.source.validatedAt
             ?? base.first?.source.fetchedAt
             ?? now()
@@ -592,7 +572,7 @@ struct NWSWeatherProvider: PrimaryWeatherProviding, Sendable {
             identity: identity,
             sourceRevision: revision,
             event: .hourly(Self.hourlyState(
-                stableItems,
+                enriched,
                 validatedAt: validatedAt,
                 revision: revision
             ))
@@ -929,7 +909,7 @@ private enum NWSProviderWorkResult: Sendable {
     case alerts(WeatherProductState<[WeatherAlert]>)
     case point(Result<NWSPointProperties, NWSProviderFailure>)
     case daily(WeatherProductState<[DailyForecastItem]>, String)
-    case hourly(NWSForecastResponse, [HourlyForecastItem], String, String, Date)
+    case hourly([HourlyForecastItem], String, Date)
     case hourlyFailure(String, String)
     case grid(NWSGridpointProperties, String)
     case gridFailure(String)
@@ -950,7 +930,7 @@ private enum NWSProviderWorkResult: Sendable {
     var routeRevision: String? {
         switch self {
         case let .daily(_, revision),
-             let .hourly(_, _, _, revision, _),
+             let .hourly(_, revision, _),
              let .hourlyFailure(_, revision),
              let .grid(_, revision),
              let .gridFailure(revision):

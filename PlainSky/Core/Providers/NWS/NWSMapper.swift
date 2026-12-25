@@ -80,13 +80,8 @@ enum NWSMapper {
         fetchedAt: Date
     ) -> [HourlyForecastItem] {
         let issuedAt = forecastIssueDate(response.properties)
-        let apparentTemperatureSeries = grid?.apparentTemperature.map(NWSParsedGridSeries.init)
-        let relativeHumiditySeries = grid?.relativeHumidity.map(NWSParsedGridSeries.init)
-        let dewPointSeries = grid?.dewpoint.map(NWSParsedGridSeries.init)
-        let windSpeedSeries = grid?.windSpeed.map(NWSParsedGridSeries.init)
-        let windGustSeries = grid?.windGust.map(NWSParsedGridSeries.init)
 
-        return response.properties.periods.compactMap { period in
+        let base = response.properties.periods.compactMap { period -> HourlyForecastItem? in
             guard let start = NWSParsing.date(period.startTime),
                   let end = NWSParsing.date(period.endTime),
                   end > fetchedAt,
@@ -97,52 +92,20 @@ enum NWSMapper {
                 return nil
             }
 
-            let apparentTemperature = gridValue(
-                apparentTemperatureSeries,
-                at: start,
-                transform: NWSUnitConverter.temperatureFahrenheit
-            )
-
-            let gridHumidity = relativeHumiditySeries?.value(at: start).map {
-                max(0, min(1, $0 / 100))
-            }
-
-            let gridDewPoint = gridValue(
-                dewPointSeries,
-                at: start,
-                transform: NWSUnitConverter.temperatureFahrenheit
-            )
-
-            let gridWindSpeed = gridValue(
-                windSpeedSeries,
-                at: start,
-                transform: NWSUnitConverter.speedMPH
-            )
-
-            let gridWindGust = gridValue(
-                windGustSeries,
-                at: start,
-                transform: NWSUnitConverter.speedMPH
-            )
-
             let description = nonEmpty(period.shortForecast) ?? "Forecast"
 
             return HourlyForecastItem(
                 date: start,
                 temperature: temperature,
-                apparentTemperature: apparentTemperature,
+                apparentTemperature: nil,
                 condition: NWSConditionMapper.condition(from: description),
                 precipitationChance: NWSUnitConverter.precipitationFraction(
                     period.probabilityOfPrecipitation
                 ),
-                humidity: NWSUnitConverter.humidityFraction(period.relativeHumidity)
-                    ?? gridHumidity,
-                dewPoint: NWSUnitConverter.temperatureFahrenheit(period.dewpoint)
-                    ?? gridDewPoint,
-                windSpeed: NWSUnitConverter.forecastSpeedMPH(period.windSpeed)
-                    ?? gridWindSpeed,
-                windGust: NWSUnitConverter.forecastSpeedMPH(period.windGust)
-                    ?? gridWindGust,
+                humidity: NWSUnitConverter.humidityFraction(period.relativeHumidity),
+                dewPoint: NWSUnitConverter.temperatureFahrenheit(period.dewpoint),
+                windSpeed: NWSUnitConverter.forecastSpeedMPH(period.windSpeed),
+                windGust: NWSUnitConverter.forecastSpeedMPH(period.windGust),
                 source: WeatherSourceMetadata(
                     provider: .nwsForecast,
                     productName: "Hourly forecast",
@@ -156,6 +119,76 @@ enum NWSMapper {
                     validatedAt: fetchedAt
                 )
             )
+        }
+
+        guard let grid else { return base }
+        return enrichHourly(base, with: grid)
+    }
+
+    static func enrichHourly(
+        _ base: [HourlyForecastItem],
+        with grid: NWSGridpointProperties
+    ) -> [HourlyForecastItem] {
+        guard !base.isEmpty else { return base }
+
+        let needsApparent = base.contains { $0.apparentTemperature == nil }
+        let needsHumidity = base.contains { $0.humidity == nil }
+        let needsDewPoint = base.contains { $0.dewPoint == nil }
+        let needsWindSpeed = base.contains { $0.windSpeed == nil }
+        let needsWindGust = base.contains { $0.windGust == nil }
+
+        let apparentTemperatureSeries = needsApparent
+            ? grid.apparentTemperature.map(NWSParsedGridSeries.init)
+            : nil
+        let relativeHumiditySeries = needsHumidity
+            ? grid.relativeHumidity.map(NWSParsedGridSeries.init)
+            : nil
+        let dewPointSeries = needsDewPoint
+            ? grid.dewpoint.map(NWSParsedGridSeries.init)
+            : nil
+        let windSpeedSeries = needsWindSpeed
+            ? grid.windSpeed.map(NWSParsedGridSeries.init)
+            : nil
+        let windGustSeries = needsWindGust
+            ? grid.windGust.map(NWSParsedGridSeries.init)
+            : nil
+
+        return base.map { item in
+            var item = item
+            if item.apparentTemperature == nil {
+                item.apparentTemperature = gridValue(
+                    apparentTemperatureSeries,
+                    at: item.date,
+                    transform: NWSUnitConverter.temperatureFahrenheit
+                )
+            }
+            if item.humidity == nil {
+                item.humidity = relativeHumiditySeries?.value(at: item.date).map {
+                    max(0, min(1, $0 / 100))
+                }
+            }
+            if item.dewPoint == nil {
+                item.dewPoint = gridValue(
+                    dewPointSeries,
+                    at: item.date,
+                    transform: NWSUnitConverter.temperatureFahrenheit
+                )
+            }
+            if item.windSpeed == nil {
+                item.windSpeed = gridValue(
+                    windSpeedSeries,
+                    at: item.date,
+                    transform: NWSUnitConverter.speedMPH
+                )
+            }
+            if item.windGust == nil {
+                item.windGust = gridValue(
+                    windGustSeries,
+                    at: item.date,
+                    transform: NWSUnitConverter.speedMPH
+                )
+            }
+            return item
         }
     }
 

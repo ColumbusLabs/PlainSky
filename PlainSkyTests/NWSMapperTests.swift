@@ -148,6 +148,120 @@ final class NWSMapperTests: XCTestCase {
         XCTAssertEqual(item.condition, .partlyCloudy)
     }
 
+    func testEnrichHourlyPreservesIdentitySourceAndBaseFieldsWhileFillingGaps() throws {
+        let fetchedAt = try XCTUnwrap(NWSParsing.date("2026-09-19T21:00:00Z"))
+        let firstPeriod = forecastPeriod(
+            number: 1,
+            name: "",
+            start: "2026-09-19T18:00:00-04:00",
+            end: "2026-09-19T19:00:00-04:00",
+            isDaytime: true,
+            temperature: .quantity(qv("wmoUnit:degC", 20)),
+            temperatureUnit: nil,
+            precipitation: qv("wmoUnit:percent", 30),
+            dewpoint: qv("wmoUnit:degC", 10),
+            humidity: qv("wmoUnit:percent", 50),
+            windSpeed: .quantity(qv("wmoUnit:km_h-1", 16.09344)),
+            windGust: nil,
+            windDirection: "SW",
+            shortForecast: "Partly Cloudy",
+            detailedForecast: ""
+        )
+        let secondPeriod = forecastPeriod(
+            number: 2,
+            name: "",
+            start: "2026-09-19T19:00:00-04:00",
+            end: "2026-09-19T20:00:00-04:00",
+            isDaytime: false,
+            temperature: .quantity(qv("wmoUnit:degC", 18)),
+            temperatureUnit: nil,
+            precipitation: qv("wmoUnit:percent", 10),
+            dewpoint: nil,
+            humidity: nil,
+            windSpeed: nil,
+            windGust: nil,
+            windDirection: "W",
+            shortForecast: "Clear",
+            detailedForecast: ""
+        )
+        let response = NWSForecastResponse(
+            properties: NWSForecastProperties(
+                updated: nil,
+                generatedAt: "2026-09-19T21:00:00Z",
+                updateTime: nil,
+                periods: [firstPeriod, secondPeriod]
+            )
+        )
+        let base = NWSMapper.hourlyForecast(
+            response: response,
+            grid: nil,
+            sourceName: "NWS IND forecast grid",
+            fetchedAt: fetchedAt
+        )
+        XCTAssertEqual(base.count, 2)
+        XCTAssertNil(base[0].apparentTemperature)
+        XCTAssertNil(base[1].humidity)
+
+        let grid = NWSGridpointProperties(
+            updateTime: "2026-09-19T21:00:00Z",
+            validTimes: nil,
+            apparentTemperature: NWSGridValueSeries(
+                uom: "wmoUnit:degC",
+                values: [
+                    NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT1H", value: 22),
+                    NWSGridValue(validTime: "2026-09-19T19:00:00-04:00/PT1H", value: 19)
+                ]
+            ),
+            windSpeed: NWSGridValueSeries(
+                uom: "wmoUnit:km_h-1",
+                values: [
+                    NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT1H", value: 48.28032),
+                    NWSGridValue(validTime: "2026-09-19T19:00:00-04:00/PT1H", value: 16.09344)
+                ]
+            ),
+            windGust: NWSGridValueSeries(
+                uom: "wmoUnit:km_h-1",
+                values: [
+                    NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT1H", value: 32.18688),
+                    NWSGridValue(validTime: "2026-09-19T19:00:00-04:00/PT1H", value: 24.14016)
+                ]
+            ),
+            relativeHumidity: NWSGridValueSeries(
+                uom: "wmoUnit:percent",
+                values: [
+                    NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT1H", value: 90),
+                    NWSGridValue(validTime: "2026-09-19T19:00:00-04:00/PT1H", value: 65)
+                ]
+            ),
+            dewpoint: NWSGridValueSeries(
+                uom: "wmoUnit:degC",
+                values: [
+                    NWSGridValue(validTime: "2026-09-19T18:00:00-04:00/PT1H", value: 20),
+                    NWSGridValue(validTime: "2026-09-19T19:00:00-04:00/PT1H", value: 12)
+                ]
+            )
+        )
+
+        let enriched = NWSMapper.enrichHourly(base, with: grid)
+
+        XCTAssertEqual(enriched.map(\.id), base.map(\.id))
+        XCTAssertEqual(enriched.map(\.source), base.map(\.source))
+
+        // First hour keeps period values and fills only missing grid values.
+        XCTAssertEqual(try XCTUnwrap(enriched[0].apparentTemperature), 71.6, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(enriched[0].humidity), 0.5, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(enriched[0].dewPoint), 50, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(enriched[0].windSpeed), 10, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(enriched[0].windGust), 20, accuracy: 0.01)
+
+        // Second hour fills all missing fields from the grid series.
+        XCTAssertEqual(try XCTUnwrap(enriched[1].apparentTemperature), 66.2, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(enriched[1].humidity), 0.65, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(enriched[1].dewPoint), 53.6, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(enriched[1].windSpeed), 10, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(enriched[1].windGust), 15, accuracy: 0.01)
+    }
+
     func testDailyForecastKeepsTonightOnlyDayWithoutInventingHigh() throws {
         let fetchedAt = try XCTUnwrap(NWSParsing.date("2026-09-19T22:00:00Z"))
 

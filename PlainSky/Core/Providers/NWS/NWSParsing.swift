@@ -94,20 +94,64 @@ enum NWSParsing {
     }
 }
 
-/// A grid series with its ISO 8601 intervals parsed once, for repeated lookups.
+/// A grid series with its ISO 8601 intervals parsed and sorted once, for repeated lookups.
 struct NWSParsedGridSeries: Sendable {
     let uom: String?
     private let entries: [(start: Date, end: Date, value: Double?)]
+    private let hasOverlaps: Bool
 
     init(_ series: NWSGridValueSeries) {
         uom = series.uom
-        entries = series.values.compactMap { entry in
-            NWSParsing.interval(entry.validTime).map { ($0.start, $0.end, entry.value) }
+        var parsed: [(start: Date, end: Date, value: Double?)] = []
+        parsed.reserveCapacity(series.values.count)
+        var isSorted = true
+        for entry in series.values {
+            guard let interval = NWSParsing.interval(entry.validTime),
+                  interval.end > interval.start else {
+                continue
+            }
+            if let last = parsed.last, interval.start < last.start {
+                isSorted = false
+            }
+            parsed.append((interval.start, interval.end, entry.value))
         }
+        if !isSorted {
+            parsed.sort { $0.start < $1.start }
+        }
+        var overlaps = false
+        if parsed.count > 1 {
+            for index in 1..<parsed.count where parsed[index].start < parsed[index - 1].end {
+                overlaps = true
+                break
+            }
+        }
+        entries = parsed
+        hasOverlaps = overlaps
     }
 
     func value(at date: Date) -> Double? {
-        entries.first { $0.start <= date && date < $0.end }?.value
+        guard !entries.isEmpty else { return nil }
+        var low = 0
+        var high = entries.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if entries[mid].start <= date {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        guard low > 0 else { return nil }
+
+        if !hasOverlaps {
+            let candidate = entries[low - 1]
+            return date < candidate.end ? candidate.value : nil
+        }
+
+        for index in 0..<low where date < entries[index].end {
+            return entries[index].value
+        }
+        return nil
     }
 }
 

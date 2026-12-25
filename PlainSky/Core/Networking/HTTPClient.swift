@@ -134,6 +134,11 @@ struct URLSessionHTTPClient: HTTPClient, Sendable {
     /// (typically within 5 seconds)"; its CDN answers those with 403.
     static let retryableStatusCodes: Set<Int> = [403, 429, 500, 502, 503, 504]
 
+    private static let signposter = OSSignposter(
+        subsystem: "com.columbuslabs.plainsky",
+        category: "weather.network"
+    )
+
     private let session: URLSession
     private let retryDelay: Duration
     private let clock = ContinuousClock()
@@ -204,8 +209,9 @@ struct URLSessionHTTPClient: HTTPClient, Sendable {
             guard remaining > .zero else { throw ProviderError.deadlineExceeded }
             request.timeoutInterval = min(request.timeoutInterval, remaining.timeInterval)
         }
+        let finalRequest = request
 
-        let signposter = OSSignposter(subsystem: "com.columbuslabs.plainsky", category: "weather.network")
+        let signposter = Self.signposter
         let signpostID = signposter.makeSignpostID()
         let productName = context?.product.signpostName ?? "Unclassified weather request"
         let interval = signposter.beginInterval(productName, id: signpostID)
@@ -219,7 +225,7 @@ struct URLSessionHTTPClient: HTTPClient, Sendable {
         )
         let session = self.session
         let (data, response) = try await Self.withDeadline(context?.deadline) {
-            try await session.data(for: request, delegate: metricsDelegate)
+            try await session.data(for: finalRequest, delegate: metricsDelegate)
         }
 
         if let context, clock.now >= context.deadline {
@@ -281,13 +287,30 @@ struct URLSessionHTTPClient: HTTPClient, Sendable {
             return .seconds(seconds)
         }
 
+        guard let date = HTTPDateParser.shared.date(from: value) else { return nil }
+        let seconds = date.timeIntervalSinceNow
+        return seconds > 0 ? .seconds(seconds) : .zero
+    }
+}
+
+private final class HTTPDateParser: @unchecked Sendable {
+    static let shared = HTTPDateParser()
+
+    private let lock = NSLock()
+    private let formatter: DateFormatter
+
+    private init() {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
-        guard let date = formatter.date(from: value) else { return nil }
-        let seconds = date.timeIntervalSinceNow
-        return seconds > 0 ? .seconds(seconds) : .zero
+        self.formatter = formatter
+    }
+
+    func date(from string: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.date(from: string)
     }
 }
 

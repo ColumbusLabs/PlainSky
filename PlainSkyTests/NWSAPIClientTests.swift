@@ -124,10 +124,14 @@ private final class CapturingHTTPClient: HTTPClient, @unchecked Sendable {
         self.responseData = data
     }
 
-    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func recordRequest(_ request: URLRequest) {
         lock.lock()
         lastRequestStorage = request
         lock.unlock()
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        recordRequest(request)
 
         let response = HTTPURLResponse(
             url: request.url!,

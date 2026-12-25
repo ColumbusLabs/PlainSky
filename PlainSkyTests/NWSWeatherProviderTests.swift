@@ -330,6 +330,8 @@ final class NWSWeatherProviderTests: XCTestCase {
             return XCTFail("Expected a second, grid-enriched hourly update.")
         }
         XCTAssertEqual(try XCTUnwrap(enrichedItems.first?.apparentTemperature), 71.6, accuracy: 0.01)
+        XCTAssertEqual(enrichedItems.map(\.id), baseItems.map(\.id))
+        XCTAssertEqual(enrichedItems.map(\.source), baseItems.map(\.source))
         try await updatesTask.value
     }
 

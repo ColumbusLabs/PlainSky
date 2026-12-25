@@ -34,7 +34,9 @@ struct WeatherKitSupplementalProvider: SupplementalWeatherProviding {
             longitude: location.longitude
         )
 
-        async let attributionRequest = service.attribution
+        async let attributionRequest = WeatherKitAttributionCache.shared.attribution(
+            using: service
+        )
 
         let (current, minute, daily) = try await service.weather(
             for: requestedLocation,
@@ -161,7 +163,7 @@ struct WeatherKitSupplementalProvider: SupplementalWeatherProviding {
         validFrom: Date?,
         validTo: Date?,
         fetchedAt: Date,
-        attribution: WeatherAttribution
+        attribution: CachedWeatherAttribution
     ) -> WeatherSourceMetadata {
         WeatherSourceMetadata(
             provider: .weatherKit,
@@ -189,6 +191,50 @@ struct WeatherKitSupplementalProvider: SupplementalWeatherProviding {
             .value
 
         return metersPerSecond * 3_600_000
+    }
+}
+
+private struct CachedWeatherAttribution: Sendable {
+    let serviceName: String
+    let legalPageURL: URL
+    let combinedMarkLightURL: URL
+    let combinedMarkDarkURL: URL
+
+    init(_ attribution: WeatherAttribution) {
+        serviceName = attribution.serviceName
+        legalPageURL = attribution.legalPageURL
+        combinedMarkLightURL = attribution.combinedMarkLightURL
+        combinedMarkDarkURL = attribution.combinedMarkDarkURL
+    }
+}
+
+private actor WeatherKitAttributionCache {
+    static let shared = WeatherKitAttributionCache()
+
+    private var cached: CachedWeatherAttribution?
+    private var inFlight: Task<CachedWeatherAttribution, Error>?
+
+    func attribution(using service: WeatherService) async throws -> CachedWeatherAttribution {
+        if let cached {
+            return cached
+        }
+        if let inFlight {
+            return try await inFlight.value
+        }
+
+        let task = Task {
+            CachedWeatherAttribution(try await service.attribution)
+        }
+        inFlight = task
+        do {
+            let value = try await task.value
+            cached = value
+            inFlight = nil
+            return value
+        } catch {
+            inFlight = nil
+            throw error
+        }
     }
 }
 

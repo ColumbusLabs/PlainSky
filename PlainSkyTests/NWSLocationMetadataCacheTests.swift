@@ -203,6 +203,117 @@ final class NWSLocationMetadataCacheTests: XCTestCase {
         XCTAssertEqual(loadCount, 2)
     }
 
+    func testInitDefersDiskLoadUntilFirstAsyncAccess() async throws {
+        let fileURL = Self.cacheFileURL()
+        let fixedDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let location = Self.location()
+
+        // Create the cache before any file exists on disk. If init read disk
+        // synchronously, the subsequent file written below would be missed.
+        let lazyCache = NWSLocationMetadataCache(
+            fileURL: fileURL,
+            timeToLive: 24 * 60 * 60,
+            now: { fixedDate }
+        )
+
+        let writerCache = NWSLocationMetadataCache(
+            fileURL: fileURL,
+            timeToLive: 24 * 60 * 60,
+            now: { fixedDate }
+        )
+        _ = try await writerCache.point(for: location) {
+            NWSMetadataCacheResult(value: Self.point(grid: "IND"))
+        }
+
+        let loads = AsyncCounter()
+        let point = try await lazyCache.point(for: location) {
+            await loads.increment()
+            return NWSMetadataCacheResult(value: Self.point(grid: "LOT"))
+        }
+
+        XCTAssertEqual(point.gridId, "IND")
+        let loadCount = await loads.value
+        XCTAssertEqual(loadCount, 0)
+    }
+
+    func testCacheHitsDoNotRewriteDiskWithinLRUThreshold() async throws {
+        let fileURL = Self.cacheFileURL()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = MutableDateClock(start)
+        let location = Self.location()
+        let station = NWSStationProperties(stationIdentifier: "KIND", name: "Indianapolis")
+        let cache = NWSLocationMetadataCache(
+            fileURL: fileURL,
+            timeToLive: 24 * 60 * 60,
+            now: { clock.now() }
+        )
+
+        _ = try await cache.point(for: location) {
+            NWSMetadataCacheResult(value: Self.point(grid: "IND"))
+        }
+        _ = try await cache.stationDirectory(for: location, routeRevision: "IND:1:2") {
+            NWSMetadataCacheResult(value: [station])
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Remove the persisted file; cache hits within 1 hour must not rewrite it.
+        try FileManager.default.removeItem(at: fileURL)
+        clock.advance(by: 10 * 60)
+
+        let loads = AsyncCounter()
+        let hitPoint = try await cache.point(for: location) {
+            await loads.increment()
+            return NWSMetadataCacheResult(value: Self.point(grid: "LOT"))
+        }
+        let hitStations = try await cache.stationDirectory(for: location, routeRevision: "IND:1:2") {
+            await loads.increment()
+            return NWSMetadataCacheResult(value: [])
+        }
+
+        XCTAssertEqual(hitPoint.gridId, "IND")
+        XCTAssertEqual(hitStations.map(\.stationIdentifier), ["KIND"])
+        let loadCount = await loads.value
+        XCTAssertEqual(loadCount, 0)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: fileURL.path),
+            "Cache hits within the LRU threshold must not perform disk writes."
+        )
+    }
+
+    func testCacheHitPastLRUThresholdPersistsAsynchronously() async throws {
+        let fileURL = Self.cacheFileURL()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = MutableDateClock(start)
+        let location = Self.location()
+        let cache = NWSLocationMetadataCache(
+            fileURL: fileURL,
+            timeToLive: 24 * 60 * 60,
+            now: { clock.now() }
+        )
+
+        _ = try await cache.point(for: location) {
+            NWSMetadataCacheResult(value: Self.point(grid: "IND"))
+        }
+        try FileManager.default.removeItem(at: fileURL)
+
+        clock.advance(by: 2 * 60 * 60)
+        let hitPoint = try await cache.point(for: location) {
+            NWSMetadataCacheResult(value: Self.point(grid: "LOT"))
+        }
+        XCTAssertEqual(hitPoint.gridId, "IND")
+
+        // Wait briefly for the coalesced background persist task to write to disk.
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while !FileManager.default.fileExists(atPath: fileURL.path),
+              ContinuousClock().now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: fileURL.path),
+            "Cache hits older than the LRU threshold should persist asynchronously."
+        )
+    }
+
     private static func location(latitude: Double = 39) -> WeatherLocation {
         WeatherLocation(name: "Test", region: "IN", latitude: latitude, longitude: -86)
     }
