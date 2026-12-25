@@ -111,7 +111,7 @@ struct OnboardingView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, minHeight: 54)
-                .background(WeatherTheme.accent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(WeatherTheme.prominentButtonFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .foregroundStyle(.white)
             }
             .disabled(locationService.isResolving)

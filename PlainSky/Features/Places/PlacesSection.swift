@@ -145,15 +145,13 @@ struct PlacesSection: View {
     }
 
     private var savedPlaces: some View {
-        let selectedKey = WeatherRequestLocationKey(store.location)
-
-        return WeatherCard {
+        WeatherCard {
             VStack(spacing: 0) {
                 SectionHeader(title: "Saved places")
                     .padding(.bottom, 8)
 
                 ForEach(Array(store.savedLocations.enumerated()), id: \.element.id) { index, location in
-                    let isSelected = WeatherRequestLocationKey(location) == selectedKey
+                    let isSelected = store.isSelectedLocation(location)
                     let isEditable = !location.isCurrentLocation
                     let canMoveUp = isEditable && store.canMoveLocation(location, offset: -1)
                     let canMoveDown = isEditable && store.canMoveLocation(location, offset: 1)

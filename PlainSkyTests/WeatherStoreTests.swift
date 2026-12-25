@@ -450,6 +450,57 @@ final class WeatherStoreTests: XCTestCase {
         XCTAssertEqual(currentInvalidations.withLock { $0 }, 0)
         XCTAssertEqual(locationInvalidations.withLock { $0 }, 0)
     }
+
+    func testFreshPreviewStoreMarksCurrentLocationAsSelectedOnly() throws {
+        let suite = "WeatherStoreSelectionPreviewTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = WeatherStore(
+            repository: PreviewWeatherRepository(),
+            preferences: WeatherPreferences(defaults: defaults)
+        )
+
+        let selected = store.savedLocations.filter { store.isSelectedLocation($0) }
+        XCTAssertEqual(selected.count, 1)
+        XCTAssertTrue(selected[0].isCurrentLocation)
+
+        // Switching to saved Indianapolis (same coordinates as Current Location)
+        // must move selection exclusively to Indianapolis.
+        let indianapolis = try XCTUnwrap(
+            store.savedLocations.first { !$0.isCurrentLocation && $0.name == "Indianapolis" }
+        )
+        store.select(indianapolis)
+
+        let afterSelect = store.savedLocations.filter { store.isSelectedLocation($0) }
+        XCTAssertEqual(afterSelect.map(\.id), [indianapolis.id])
+    }
+
+    func testCurrentLocationSelectionSurvivesDriftedUUID() throws {
+        let suite = "WeatherStoreSelectionDriftTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let preferences = WeatherPreferences(defaults: defaults)
+        let driftedCurrent = WeatherLocation(
+            id: UUID(),
+            name: "Indianapolis",
+            region: "Indiana",
+            latitude: 39.7684,
+            longitude: -86.1581,
+            isCurrentLocation: true
+        )
+        preferences.saveLastLocation(driftedCurrent)
+
+        let store = WeatherStore(
+            repository: PreviewWeatherRepository(),
+            preferences: preferences
+        )
+
+        let selected = store.savedLocations.filter { store.isSelectedLocation($0) }
+        XCTAssertEqual(selected.count, 1)
+        XCTAssertTrue(selected[0].isCurrentLocation)
+    }
 }
 
 @MainActor

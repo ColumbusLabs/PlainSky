@@ -58,7 +58,9 @@ enum AppEnvironment {
         preferences: WeatherPreferences
     ) -> WeatherStore {
         let selectedLocation = preferences.loadLastLocation()
+            ?? preferences.loadSavedLocations()?.first(where: { $0.isCurrentLocation })
             ?? WeatherLocation(
+                id: MockWeather.currentLocationID,
                 name: "Indianapolis",
                 region: "Indiana",
                 latitude: 39.7684,

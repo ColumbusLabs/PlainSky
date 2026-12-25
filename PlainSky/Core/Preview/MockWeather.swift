@@ -1,6 +1,10 @@
 import Foundation
 
 enum MockWeather {
+    static let currentLocationID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    static let indianapolisID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
+    static let pensacolaID = UUID(uuidString: "00000000-0000-4000-8000-000000000003")!
+
     static var snapshot: WeatherSnapshot {
         let now = Date()
         let calendar = Calendar.autoupdatingCurrent
@@ -42,6 +46,7 @@ enum MockWeather {
         )
 
         let location = WeatherLocation(
+            id: currentLocationID,
             name: "Indianapolis",
             region: "Indiana",
             latitude: 39.7684,
@@ -158,6 +163,7 @@ enum MockWeather {
 
     static let savedLocations: [WeatherLocation] = [
         WeatherLocation(
+            id: currentLocationID,
             name: "Current Location",
             region: "",
             latitude: 39.7684,
@@ -165,12 +171,14 @@ enum MockWeather {
             isCurrentLocation: true
         ),
         WeatherLocation(
+            id: indianapolisID,
             name: "Indianapolis",
             region: "Indiana",
             latitude: 39.7684,
             longitude: -86.1581
         ),
         WeatherLocation(
+            id: pensacolaID,
             name: "Pensacola",
             region: "Florida",
             latitude: 30.4213,

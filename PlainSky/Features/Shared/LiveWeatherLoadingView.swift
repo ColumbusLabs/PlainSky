@@ -51,7 +51,7 @@ struct LiveWeatherLoadingView: View {
                                 Task { await store.refresh() }
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(WeatherTheme.accent)
+                            .tint(WeatherTheme.prominentButtonFill)
                         }
                     }
                     .frame(maxWidth: .infinity)

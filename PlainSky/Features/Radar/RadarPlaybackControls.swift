@@ -111,10 +111,10 @@ struct RadarPlaybackControls: View {
                 .background(
                     playbackDisabled
                         ? AnyShapeStyle(WeatherTheme.tertiaryText)
-                        : AnyShapeStyle(WeatherTheme.accent.gradient),
+                        : AnyShapeStyle(WeatherTheme.prominentButtonFill.gradient),
                     in: Circle()
                 )
-                .shadow(color: WeatherTheme.accent.opacity(playbackDisabled ? 0 : 0.35), radius: 8, y: 3)
+                .shadow(color: WeatherTheme.prominentButtonFill.opacity(playbackDisabled ? 0 : 0.35), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
         .disabled(playbackDisabled)

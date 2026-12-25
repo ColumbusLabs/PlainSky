@@ -272,6 +272,20 @@ final class WeatherStore {
         }
     }
 
+    /// Returns whether `candidate` represents the currently active location in
+    /// saved-place pickers. Matches by stable ID, and treats any two
+    /// current-location entries as the same active slot even if their
+    /// coordinates or IDs drifted across launches.
+    func isSelectedLocation(_ candidate: WeatherLocation) -> Bool {
+        if candidate.id == location.id {
+            return true
+        }
+        if candidate.isCurrentLocation && location.isCurrentLocation {
+            return true
+        }
+        return false
+    }
+
     func select(_ location: WeatherLocation) {
         let changedLocation = WeatherRequestLocationKey(self.location)
             != WeatherRequestLocationKey(location)

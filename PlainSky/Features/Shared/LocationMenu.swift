@@ -17,8 +17,7 @@ struct LocationMenu<Content: View>: View {
                     Button {
                         store.selectAndRefresh(location)
                     } label: {
-                        if WeatherRequestLocationKey(location)
-                            == WeatherRequestLocationKey(currentLocation) {
+                        if store.isSelectedLocation(location) {
                             Label(location.displayName, systemImage: "checkmark")
                         } else {
                             Label(

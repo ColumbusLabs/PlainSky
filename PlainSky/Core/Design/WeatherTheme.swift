@@ -29,6 +29,15 @@ enum WeatherTheme {
         darkHighContrast: UIColor(red: 0.56, green: 0.81, blue: 1.00, alpha: 1)
     )
 
+    /// WCAG AA (>= 5.4:1) fill color behind white foreground text/icons on prominent
+    /// buttons in both Light (#0A66C2, 5.69:1) and Dark (#1769C6, 5.42:1) modes.
+    static let prominentButtonFill = adaptive(
+        light: UIColor(red: 10.0 / 255.0, green: 102.0 / 255.0, blue: 194.0 / 255.0, alpha: 1),
+        dark: UIColor(red: 23.0 / 255.0, green: 105.0 / 255.0, blue: 198.0 / 255.0, alpha: 1),
+        lightHighContrast: UIColor(red: 8.0 / 255.0, green: 76.0 / 255.0, blue: 158.0 / 255.0, alpha: 1),
+        darkHighContrast: UIColor(red: 15.0 / 255.0, green: 82.0 / 255.0, blue: 166.0 / 255.0, alpha: 1)
+    )
+
     static let primaryText = adaptive(
         light: UIColor(red: 0.06, green: 0.16, blue: 0.32, alpha: 1),
         dark: UIColor(red: 0.95, green: 0.97, blue: 1.00, alpha: 1),

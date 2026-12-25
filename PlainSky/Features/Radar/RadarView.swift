@@ -230,7 +230,7 @@ private struct RadarHeader: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 32, height: 32)
-                        .background(WeatherTheme.accent.gradient, in: Circle())
+                        .background(WeatherTheme.prominentButtonFill.gradient, in: Circle())
 
                     VStack(alignment: .leading, spacing: 0) {
                         Text("RADAR")
@@ -376,7 +376,7 @@ private struct RadarStatusCard: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 44)
-                    .background(WeatherTheme.accent, in: Capsule())
+                    .background(WeatherTheme.prominentButtonFill, in: Capsule())
                     .buttonStyle(.plain)
             }
         }

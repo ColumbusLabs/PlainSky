@@ -218,7 +218,7 @@ struct NotificationSettingsCard: View {
                     Button(action, action: perform)
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.borderedProminent)
-                        .tint(WeatherTheme.accent)
+                        .tint(WeatherTheme.prominentButtonFill)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -234,7 +234,7 @@ struct NotificationSettingsCard: View {
                     Button(action, action: perform)
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.borderedProminent)
-                        .tint(WeatherTheme.accent)
+                        .tint(WeatherTheme.prominentButtonFill)
                 }
             }
         }
