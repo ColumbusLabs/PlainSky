@@ -15,7 +15,7 @@ struct ConditionIcon: View {
                 if let level = PrecipitationChanceLevel(chance: precipitationChance) {
                     PrecipitationChanceIcon(level: level, size: max(12, size * 0.45))
                         .padding(2)
-                        .background(.white, in: Circle())
+                        .background(WeatherTheme.iconBadgeBackground, in: Circle())
                         .offset(x: 7, y: 4)
                 }
             }
@@ -51,11 +51,8 @@ struct PrecipitationChanceIcon: View {
             if level == .medium {
                 Image(systemName: "drop.fill")
                     .mask {
-                        GeometryReader { geometry in
-                            Rectangle()
-                                .frame(height: geometry.size.height / 2)
-                                .frame(maxHeight: .infinity, alignment: .bottom)
-                        }
+                        Rectangle()
+                            .scaleEffect(y: 0.5, anchor: .bottom)
                     }
             } else if level == .high {
                 Image(systemName: "drop.fill")

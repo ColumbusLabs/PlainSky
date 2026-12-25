@@ -4,6 +4,7 @@ import SwiftUI
 /// handoff from launch to app is invisible. Shown while the app holds its first
 /// reveal, and as the privacy cover while the app is not active.
 struct LaunchLoadingView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var showsProgress = true
 
     /// Fast loads finish before the spinner appears, so they look like one
@@ -26,8 +27,12 @@ struct LaunchLoadingView: View {
             guard showsProgress else { return }
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) {
+            if reduceMotion {
                 isSpinnerVisible = true
+            } else {
+                withAnimation(.easeIn(duration: 0.2)) {
+                    isSpinnerVisible = true
+                }
             }
         }
         .accessibilityElement(children: .ignore)

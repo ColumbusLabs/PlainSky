@@ -37,7 +37,32 @@ struct DailyForecastPreview: View {
         }
         .buttonStyle(.plain)
         .disabled(onSeeAll == nil)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
         .accessibilityHint("Opens the daily forecast")
+    }
+
+    private var accessibilitySummary: String {
+        let daySummaries = items.map { item -> String in
+            let hasDaytime = item.daytimeHigh != nil
+            let dayName = WeatherFormatters.fullForecastDay(item.date, hasDaytimePeriod: hasDaytime)
+            let condition = item.daytimeCondition.displayName(isDaytime: hasDaytime)
+            var parts = [dayName, condition]
+
+            if let high = item.daytimeHigh {
+                parts.append("high \(WeatherFormatters.temperature(high, unitSystem: store.unitSystem))")
+            }
+            if let low = item.overnightLow {
+                parts.append("low \(WeatherFormatters.temperature(low, unitSystem: store.unitSystem))")
+            }
+            if let precip = chance(item) {
+                parts.append("\(WeatherFormatters.percent(precip)) precipitation")
+            }
+
+            return parts.joined(separator: ", ")
+        }
+
+        return "Next \(items.count) days. " + daySummaries.joined(separator: ". ")
     }
 
     private func column(_ item: DailyForecastItem) -> some View {
@@ -58,14 +83,13 @@ struct DailyForecastPreview: View {
             )
             .frame(height: 28)
 
-            temperatures(item)
+            stackedTemperatures(item)
                 .font(.subheadline.monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
 
             precipitation(item)
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func row(_ item: DailyForecastItem) -> some View {
@@ -87,22 +111,56 @@ struct DailyForecastPreview: View {
 
             precipitation(item)
 
-            temperatures(item)
+            inlineTemperatures(item)
                 .font(.subheadline.monospacedDigit())
         }
-        .accessibilityElement(children: .combine)
     }
 
-    private func temperatures(_ item: DailyForecastItem) -> some View {
-        HStack(spacing: 4) {
-            Text(WeatherFormatters.temperature(item.overnightLow, unitSystem: store.unitSystem))
-                .foregroundStyle(WeatherTheme.secondaryText)
-
+    private func stackedTemperatures(_ item: DailyForecastItem) -> some View {
+        VStack(spacing: 2) {
             if item.daytimeHigh != nil {
-                Text(WeatherFormatters.temperature(item.daytimeHigh, unitSystem: store.unitSystem))
-                    .fontWeight(.semibold)
-                    .foregroundStyle(WeatherTheme.primaryText)
+                temperaturePair(
+                    label: "H",
+                    value: WeatherFormatters.temperature(item.daytimeHigh, unitSystem: store.unitSystem),
+                    isPrimary: true
+                )
             }
+
+            temperaturePair(
+                label: "L",
+                value: WeatherFormatters.temperature(item.overnightLow, unitSystem: store.unitSystem),
+                isPrimary: false
+            )
+        }
+    }
+
+    private func inlineTemperatures(_ item: DailyForecastItem) -> some View {
+        HStack(spacing: 8) {
+            if item.daytimeHigh != nil {
+                temperaturePair(
+                    label: "H",
+                    value: WeatherFormatters.temperature(item.daytimeHigh, unitSystem: store.unitSystem),
+                    isPrimary: true
+                )
+            }
+
+            temperaturePair(
+                label: "L",
+                value: WeatherFormatters.temperature(item.overnightLow, unitSystem: store.unitSystem),
+                isPrimary: false
+            )
+        }
+    }
+
+    private func temperaturePair(label: String, value: String, isPrimary: Bool) -> some View {
+        HStack(spacing: 2) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(WeatherTheme.tertiaryText)
+
+            Text(value)
+                .fontWeight(isPrimary ? .semibold : .regular)
+                .foregroundStyle(isPrimary ? WeatherTheme.primaryText : WeatherTheme.secondaryText)
         }
     }
 

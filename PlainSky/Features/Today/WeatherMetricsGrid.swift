@@ -41,7 +41,8 @@ struct WeatherMetricsGrid: View {
                             direction: nil,
                             unitSystem: store.unitSystem
                         ),
-                        detail: currentValue?.windDirection ?? metricStatus(current)
+                        detail: currentValue?.windDirection ?? (currentValue == nil ? tileStatus(current) : nil),
+                        isDisabled: current.isLoading
                     )
 
                     metricButton(
@@ -49,7 +50,8 @@ struct WeatherMetricsGrid: View {
                         icon: "drop.fill",
                         title: "Humidity",
                         value: WeatherFormatters.percent(currentValue?.humidity),
-                        detail: currentValue == nil ? metricStatus(current) : nil
+                        detail: currentValue == nil ? tileStatus(current) : nil,
+                        isDisabled: current.isLoading
                     )
 
                     metricButton(
@@ -57,7 +59,8 @@ struct WeatherMetricsGrid: View {
                         icon: "sun.max.fill",
                         title: "UV Index",
                         value: uvIndex.value.map(String.init) ?? "—",
-                        detail: uvDetail
+                        detail: uvDetail,
+                        isDisabled: uvIndex.isLoading
                     )
 
                     metricButton(
@@ -68,7 +71,8 @@ struct WeatherMetricsGrid: View {
                             currentValue?.visibilityMiles,
                             unitSystem: store.unitSystem
                         ),
-                        detail: currentValue == nil ? metricStatus(current) : nil
+                        detail: currentValue == nil ? tileStatus(current) : nil,
+                        isDisabled: current.isLoading
                     )
 
                     metricButton(
@@ -76,7 +80,8 @@ struct WeatherMetricsGrid: View {
                         icon: "sunset.fill",
                         title: "Sunset",
                         value: solarValue?.sunset.map(WeatherFormatters.hour) ?? "—",
-                        detail: solarValue == nil ? metricStatus(solar) : nil
+                        detail: sunsetDetail,
+                        isDisabled: solar.isLoading
                     )
 
                     metricButton(
@@ -87,38 +92,46 @@ struct WeatherMetricsGrid: View {
                             currentValue?.pressureMillibars,
                             unitSystem: store.unitSystem
                         ),
-                        detail: currentValue == nil ? metricStatus(current) : nil
+                        detail: currentValue == nil ? tileStatus(current) : nil,
+                        isDisabled: current.isLoading
                     )
                 }
             }
         }
         .sheet(item: $selectedMetric) { metric in
-            if let currentValue {
-                WeatherMetricDetailSheet(
-                    metric: metric,
-                    current: currentValue,
-                    solar: solarValue
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
+            WeatherMetricDetailSheet(
+                metric: metric,
+                current: current,
+                uvIndex: uvIndex,
+                solar: solar
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
 
     private var uvDetail: String? {
-        if let uvIndex = uvIndex.value {
-            return WeatherFormatters.uvCategory(uvIndex)
+        if let uvValue = uvIndex.value {
+            return WeatherFormatters.uvCategory(uvValue)
         }
 
-        return metricStatus(uvIndex)
+        return tileStatus(uvIndex)
     }
 
-    private func metricStatus<Value: Sendable>(
+    private var sunsetDetail: String? {
+        if let sunrise = solar.value?.sunrise {
+            return "Sunrise \(WeatherFormatters.hour(sunrise))"
+        }
+        if solar.value == nil {
+            return tileStatus(solar)
+        }
+        return nil
+    }
+
+    private func tileStatus<Value: Sendable>(
         _ state: WeatherProductState<Value>
     ) -> String {
-        if state.isLoading { return "Loading…" }
-        if let message = state.message { return message }
-        return "Unavailable"
+        state.isLoading ? "Loading…" : "Unavailable"
     }
 
     private func metricButton(
@@ -126,7 +139,8 @@ struct WeatherMetricsGrid: View {
         icon: String,
         title: String,
         value: String,
-        detail: String?
+        detail: String?,
+        isDisabled: Bool
     ) -> some View {
         Button {
             selectedMetric = metric
@@ -139,7 +153,7 @@ struct WeatherMetricsGrid: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled(current.value == nil)
+        .disabled(isDisabled)
         .accessibilityHint("Opens \(title.lowercased()) details")
     }
 }
@@ -168,6 +182,7 @@ private struct MetricTile: View {
                 .foregroundStyle(WeatherTheme.accent)
                 .frame(width: 22)
                 .padding(.top, 2)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

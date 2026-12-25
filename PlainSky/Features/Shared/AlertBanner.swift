@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct AlertBanner: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let alert: WeatherAlert
     var showsHeadline = false
 
@@ -12,10 +14,7 @@ struct AlertBanner: View {
     }
 
     private var tint: Color {
-        switch alert.severity {
-        case .extreme, .severe: Color(red: 0.88, green: 0.33, blue: 0.16)
-        case .moderate, .minor, .unknown: WeatherTheme.accent
-        }
+        WeatherTheme.alertSeverityColor(for: alert.severity)
     }
 
     private var subtitle: String {
@@ -37,17 +36,19 @@ struct AlertBanner: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(tint)
                 .frame(width: 28)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(alert.event)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(WeatherTheme.primaryText)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(WeatherTheme.secondaryText)
-                    .lineLimit(showsHeadline ? 2 : 1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (showsHeadline ? 2 : 1))
             }
 
             Spacer(minLength: 8)
@@ -55,10 +56,11 @@ struct AlertBanner: View {
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(WeatherTheme.tertiaryText)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .weatherSurface(cornerRadius: WeatherTheme.smallRadius + 2)
         .accessibilityElement(children: .combine)
     }

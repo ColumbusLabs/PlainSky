@@ -12,6 +12,7 @@ struct WeatherUnavailableCard: View {
                     .font(.title3)
                     .foregroundStyle(WeatherTheme.accent)
                     .frame(width: 30)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
@@ -26,6 +27,7 @@ struct WeatherUnavailableCard: View {
 
                 Spacer(minLength: 0)
             }
+            .accessibilityElement(children: .combine)
         }
     }
 }

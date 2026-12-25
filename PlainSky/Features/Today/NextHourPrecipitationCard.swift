@@ -1,13 +1,11 @@
 import SwiftUI
 
 struct NextHourPrecipitationCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let samples: [MinutePrecipitationSample]
 
-    private var peakProbability: Double {
-        samples.map(\.probability).max() ?? 0
-    }
-
-    private var summary: String {
+    private func summary(for peakProbability: Double) -> String {
         switch peakProbability {
         case ..<0.2: "Low chance of precipitation"
         case ..<0.5: "Precipitation possible"
@@ -22,16 +20,23 @@ struct NextHourPrecipitationCard: View {
 
     private var timeLabels: [String] {
         if spanMinutes >= 55 {
+            if dynamicTypeSize >= .xxLarge {
+                return ["Now", "30m", "1h"]
+            }
             return ["Now", "10m", "20m", "30m", "40m", "50m", "1h"]
         }
         return ["Now", "\(spanMinutes)m"]
     }
 
     var body: some View {
+        let peakProbability = samples.map(\.probability).max() ?? 0
+        let summaryText = summary(for: peakProbability)
+        let labels = timeLabels
+
         WeatherCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
-                    SectionHeader(title: "Next Hour", subtitle: summary)
+                    SectionHeader(title: "Next Hour", subtitle: summaryText)
 
                     Text(WeatherFormatters.percent(peakProbability))
                         .font(.title2.weight(.bold).monospacedDigit())
@@ -42,9 +47,9 @@ struct NextHourPrecipitationCard: View {
                     .frame(height: 36)
 
                 HStack(spacing: 0) {
-                    ForEach(Array(timeLabels.enumerated()), id: \.offset) { index, label in
+                    ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
                         Text(label)
-                        if index < timeLabels.count - 1 {
+                        if index < labels.count - 1 {
                             Spacer(minLength: 0)
                         }
                     }
@@ -55,7 +60,7 @@ struct NextHourPrecipitationCard: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "Next hour: \(summary), up to \(WeatherFormatters.percent(peakProbability))"
+            "Next hour: \(summaryText), up to \(WeatherFormatters.percent(peakProbability))"
         )
     }
 }
@@ -64,21 +69,35 @@ private struct PrecipitationBars: View {
     let samples: [MinutePrecipitationSample]
 
     var body: some View {
-        GeometryReader { proxy in
-            HStack(alignment: .bottom, spacing: samples.count > 30 ? 1.5 : 3) {
-                ForEach(samples) { sample in
-                    let probability = min(max(sample.probability, 0), 1)
+        Canvas { context, size in
+            let count = samples.count
+            guard count > 0, size.width > 0, size.height > 0 else { return }
 
-                    ZStack(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(WeatherTheme.accent.opacity(0.12))
+            let spacing: CGFloat = count > 30 ? 1.5 : 3
+            let totalSpacing = spacing * CGFloat(count - 1)
+            let barWidth = max(1, (size.width - totalSpacing) / CGFloat(count))
+            let cornerRadius = min(2, barWidth / 2)
+            let trackColor = WeatherTheme.accent.opacity(0.16)
 
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(WeatherTheme.accent.opacity(0.45 + 0.55 * probability))
-                            .frame(height: max(3, proxy.size.height * probability))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
+            for (index, sample) in samples.enumerated() {
+                let x = CGFloat(index) * (barWidth + spacing)
+                let trackRect = CGRect(x: x, y: 0, width: barWidth, height: size.height)
+                let trackPath = Path(roundedRect: trackRect, cornerRadius: cornerRadius)
+                context.fill(trackPath, with: .color(trackColor))
+
+                let probability = min(max(sample.probability, 0), 1)
+                guard probability > 0 else { continue }
+
+                let fillHeight = min(size.height, max(4, size.height * probability))
+                let fillRect = CGRect(
+                    x: x,
+                    y: size.height - fillHeight,
+                    width: barWidth,
+                    height: fillHeight
+                )
+                let fillPath = Path(roundedRect: fillRect, cornerRadius: cornerRadius)
+                let fillColor = WeatherTheme.accent.opacity(0.78 + 0.22 * probability)
+                context.fill(fillPath, with: .color(fillColor))
             }
         }
     }

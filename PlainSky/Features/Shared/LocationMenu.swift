@@ -9,6 +9,8 @@ struct LocationMenu<Content: View>: View {
     @ViewBuilder let label: () -> Content
 
     var body: some View {
+        let currentLocation = store.location
+
         Menu {
             Section {
                 ForEach(store.savedLocations) { location in
@@ -16,7 +18,7 @@ struct LocationMenu<Content: View>: View {
                         store.selectAndRefresh(location)
                     } label: {
                         if WeatherRequestLocationKey(location)
-                            == WeatherRequestLocationKey(store.screenState.location) {
+                            == WeatherRequestLocationKey(currentLocation) {
                             Label(location.displayName, systemImage: "checkmark")
                         } else {
                             Label(
@@ -43,8 +45,10 @@ struct LocationMenu<Content: View>: View {
             }
         } label: {
             label()
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
         }
-        .accessibilityLabel("Location: \(store.screenState.location.displayName)")
+        .accessibilityLabel("Location: \(currentLocation.displayName)")
         .accessibilityHint("Choose or add a place")
         .sheet(isPresented: $showingSearch) {
             NavigationStack {

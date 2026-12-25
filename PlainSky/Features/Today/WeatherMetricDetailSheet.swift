@@ -3,10 +3,12 @@ import SwiftUI
 struct WeatherMetricDetailSheet: View {
     @Environment(WeatherStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title) private var heroValueSize: CGFloat = 32
 
     let metric: WeatherMetric
-    let current: CurrentConditions
-    let solar: SolarWeather?
+    let current: WeatherProductState<CurrentConditions>
+    let uvIndex: WeatherProductState<Int>
+    let solar: WeatherProductState<SolarWeather>
 
     var body: some View {
         NavigationStack {
@@ -16,7 +18,19 @@ struct WeatherMetricDetailSheet: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         hero
-                        detailCard
+
+                        if isProductLoading {
+                            WeatherLoadingCard(title: "Loading \(title.lowercased())")
+                        } else if let unavailableMessage {
+                            WeatherUnavailableCard(
+                                title: "\(title) unavailable",
+                                message: unavailableMessage,
+                                icon: icon
+                            )
+                        } else {
+                            detailCard
+                        }
+
                         if let source = attributionSource {
                             WeatherCard {
                                 WeatherProviderAttributionView(metadata: source)
@@ -40,13 +54,37 @@ struct WeatherMetricDetailSheet: View {
         }
     }
 
+    private var isProductLoading: Bool {
+        switch metric {
+        case .uv:
+            uvIndex.isLoading
+        case .sun:
+            solar.isLoading
+        case .wind, .humidity, .visibility, .pressure:
+            current.isLoading
+        }
+    }
+
+    private var unavailableMessage: String? {
+        switch metric {
+        case .uv:
+            uvIndex.message
+        case .sun:
+            solar.message
+        case .wind, .humidity, .visibility, .pressure:
+            current.message
+        }
+    }
+
     private var attributionSource: WeatherSourceMetadata? {
         let source: WeatherSourceMetadata?
         switch metric {
-        case .uv, .sun:
-            source = solar?.source
+        case .uv:
+            source = uvIndex.validation?.source ?? solar.validation?.source ?? solar.value?.source
+        case .sun:
+            source = solar.validation?.source ?? solar.value?.source
         default:
-            source = current.source
+            source = current.validation?.source ?? current.value?.source
         }
         return source?.provider == .weatherKit && source?.attributionLegalURL != nil
             ? source
@@ -61,19 +99,23 @@ struct WeatherMetricDetailSheet: View {
                     .foregroundStyle(WeatherTheme.accent)
                     .frame(width: 52, height: 52)
                     .background(WeatherTheme.accent.opacity(0.12), in: Circle())
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(primaryValue)
-                        .font(.system(size: 32, weight: .semibold, design: .rounded))
+                        .font(.system(size: heroValueSize, weight: .semibold, design: .rounded))
                         .foregroundStyle(WeatherTheme.primaryText)
+                        .minimumScaleFactor(0.75)
 
                     Text(summary)
                         .font(.subheadline)
                         .foregroundStyle(WeatherTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Spacer()
+                Spacer(minLength: 0)
             }
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -97,6 +139,7 @@ struct WeatherMetricDetailSheet: View {
                             .multilineTextAlignment(.trailing)
                     }
                     .padding(.vertical, 10)
+                    .accessibilityElement(children: .combine)
 
                     if index < detailRows.count - 1 {
                         Divider()
@@ -130,52 +173,74 @@ struct WeatherMetricDetailSheet: View {
     }
 
     private var primaryValue: String {
+        let currentValue = current.value
+        let solarValue = solar.value
+
         switch metric {
         case .wind:
-            WeatherFormatters.wind(
-                speed: current.windSpeed,
-                direction: current.windDirection,
+            return WeatherFormatters.wind(
+                speed: currentValue?.windSpeed,
+                direction: currentValue?.windDirection,
                 unitSystem: store.unitSystem
             )
         case .humidity:
-            WeatherFormatters.percent(current.humidity)
+            return WeatherFormatters.percent(currentValue?.humidity)
         case .uv:
-            solar?.uvIndex.map(String.init) ?? "—"
+            return uvIndex.value.map(String.init) ?? "—"
         case .sun:
-            solar?.sunset.map(WeatherFormatters.hour) ?? "—"
+            return solarValue?.sunset.map(WeatherFormatters.hour) ?? "—"
         case .visibility:
-            WeatherFormatters.visibility(
-                current.visibilityMiles,
+            return WeatherFormatters.visibility(
+                currentValue?.visibilityMiles,
                 unitSystem: store.unitSystem
             )
         case .pressure:
-            WeatherFormatters.pressure(
-                current.pressureMillibars,
+            return WeatherFormatters.pressure(
+                currentValue?.pressureMillibars,
                 unitSystem: store.unitSystem
             )
         }
     }
 
     private var summary: String {
+        if isProductLoading {
+            return "Checking \(title.lowercased())…"
+        }
+        if unavailableMessage != nil {
+            return "\(title) is currently unavailable"
+        }
+
         switch metric {
-        case .wind: "Current station wind"
-        case .humidity: "Current relative humidity"
-        case .uv: "Current available UV index"
-        case .sun: "Today's solar events"
-        case .visibility: "Current observed visibility"
-        case .pressure: "Current station pressure"
+        case .wind:
+            return "Current station wind"
+        case .humidity:
+            return "Current relative humidity"
+        case .uv:
+            if let uvValue = uvIndex.value {
+                return "\(WeatherFormatters.uvCategory(uvValue)) · Current available UV index"
+            }
+            return "Current available UV index"
+        case .sun:
+            return "Today's solar events"
+        case .visibility:
+            return "Current observed visibility"
+        case .pressure:
+            return "Current station pressure"
         }
     }
 
     private var detailRows: [(label: String, value: String)] {
+        let currentValue = current.value
+        let solarValue = solar.value
+
         switch metric {
         case .wind:
             return [
-                ("Direction", current.windDirection ?? "—"),
+                ("Direction", currentValue?.windDirection ?? "—"),
                 (
                     "Speed",
                     WeatherFormatters.wind(
-                        speed: current.windSpeed,
+                        speed: currentValue?.windSpeed,
                         direction: nil,
                         unitSystem: store.unitSystem
                     )
@@ -183,7 +248,7 @@ struct WeatherMetricDetailSheet: View {
                 (
                     "Gusts",
                     WeatherFormatters.wind(
-                        speed: current.windGust,
+                        speed: currentValue?.windGust,
                         direction: nil,
                         unitSystem: store.unitSystem
                     )
@@ -192,11 +257,11 @@ struct WeatherMetricDetailSheet: View {
 
         case .humidity:
             return [
-                ("Relative humidity", WeatherFormatters.percent(current.humidity)),
+                ("Relative humidity", WeatherFormatters.percent(currentValue?.humidity)),
                 (
                     "Dew point",
                     WeatherFormatters.temperature(
-                        current.dewPoint,
+                        currentValue?.dewPoint,
                         unitSystem: store.unitSystem
                     )
                 )
@@ -204,13 +269,14 @@ struct WeatherMetricDetailSheet: View {
 
         case .uv:
             return [
-                ("UV index", solar?.uvIndex.map(String.init) ?? "—")
+                ("UV index", uvIndex.value.map(String.init) ?? "—"),
+                ("Category", uvIndex.value.map(WeatherFormatters.uvCategory) ?? "—")
             ]
 
         case .sun:
             return [
-                ("Sunrise", solar?.sunrise.map(WeatherFormatters.hour) ?? "—"),
-                ("Sunset", solar?.sunset.map(WeatherFormatters.hour) ?? "—")
+                ("Sunrise", solarValue?.sunrise.map(WeatherFormatters.hour) ?? "—"),
+                ("Sunset", solarValue?.sunset.map(WeatherFormatters.hour) ?? "—")
             ]
 
         case .visibility:
@@ -218,7 +284,7 @@ struct WeatherMetricDetailSheet: View {
                 (
                     "Visibility",
                     WeatherFormatters.visibility(
-                        current.visibilityMiles,
+                        currentValue?.visibilityMiles,
                         unitSystem: store.unitSystem
                     )
                 )
@@ -229,7 +295,7 @@ struct WeatherMetricDetailSheet: View {
                 (
                     "Pressure",
                     WeatherFormatters.pressure(
-                        current.pressureMillibars,
+                        currentValue?.pressureMillibars,
                         unitSystem: store.unitSystem
                     )
                 )

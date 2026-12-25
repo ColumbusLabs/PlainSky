@@ -15,24 +15,50 @@ struct SourceFreshnessView: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(metadata.isExpired ? Color.orange : WeatherTheme.accent)
-                .frame(width: 6, height: 6)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let isExpired = metadata.expiresAt.map { $0 < context.date } ?? false
+            let freshnessText = "\(prefix) \(relativeAge(from: referenceDate, now: context.date))"
 
-            if !compact {
-                Text(metadata.sourceName ?? metadata.provider.rawValue)
-                    .lineLimit(1)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isExpired ? Color.orange : WeatherTheme.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
 
-                Text("·")
-                    .foregroundStyle(WeatherTheme.tertiaryText)
+                if !compact {
+                    Text(metadata.sourceName ?? metadata.provider.rawValue)
+                        .lineLimit(1)
+
+                    Text("·")
+                        .foregroundStyle(WeatherTheme.tertiaryText)
+                        .accessibilityHidden(true)
+                }
+
+                Text(freshnessText)
             }
-
-            Text(prefix)
-            Text(referenceDate, style: .relative)
+            .font(.caption)
+            .foregroundStyle(WeatherTheme.secondaryText)
+            .accessibilityElement(children: .combine)
         }
-        .font(.caption)
-        .foregroundStyle(WeatherTheme.secondaryText)
-        .accessibilityElement(children: .combine)
+    }
+
+    private func relativeAge(from date: Date, now: Date) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(date)))
+        if elapsed < 60 {
+            return "just now"
+        }
+
+        let minutes = elapsed / 60
+        if minutes < 60 {
+            return "\(minutes) min ago"
+        }
+
+        let hours = minutes / 60
+        if hours < 24 {
+            return hours == 1 ? "1 hr ago" : "\(hours) hr ago"
+        }
+
+        let days = hours / 24
+        return days == 1 ? "1 day ago" : "\(days) days ago"
     }
 }
