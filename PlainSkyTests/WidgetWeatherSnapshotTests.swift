@@ -291,6 +291,105 @@ final class WidgetWeatherSnapshotTests: XCTestCase {
         XCTAssertNil(missingZone.high)
     }
 
+    func testSnapshotCapsStoredHoursToNext24Hours() throws {
+        var state = fixtureState()
+        let baseValidation = try XCTUnwrap(state.hourly.validation)
+        let template = try XCTUnwrap(state.hourly.value?.first)
+
+        // Simulate a full 156-hour NWS payload starting with the current hour
+        // (30 minutes before `now`) plus 155 upcoming hours.
+        let fullHourly: [HourlyForecastItem] = (0..<156).map { index in
+            var item = template
+            let start = index == 0
+                ? now.addingTimeInterval(-30 * 60)
+                : now.addingTimeInterval(Double(index) * 3600)
+            item.date = start
+            item.temperature = 50 + Double(index)
+            item.source.validFrom = start
+            item.source.validTo = start.addingTimeInterval(3600)
+            return item
+        }
+        state.hourly = .available(fullHourly, baseValidation)
+
+        let snapshot = try XCTUnwrap(WidgetWeatherSnapshot(state: state, asOf: now))
+        XCTAssertEqual(snapshot.hours.count, WidgetWeatherSnapshot.maximumStoredHours)
+        XCTAssertEqual(snapshot.hours.first?.date, now.addingTimeInterval(3600))
+        XCTAssertEqual(snapshot.hours.first?.temperature, 51)
+        XCTAssertEqual(snapshot.hours.last?.date, now.addingTimeInterval(24 * 3600))
+        XCTAssertEqual(snapshot.hours.last?.temperature, 74)
+        XCTAssertNotNil(snapshot.hourlyStamp)
+    }
+
+    func testMergingShiftedHourlySnapshotsRespects24HourCap() throws {
+        let baseTime = now
+        var firstState = fixtureState(validatedAt: baseTime)
+        let firstValidation = try XCTUnwrap(firstState.hourly.validation)
+        let template = try XCTUnwrap(firstState.hourly.value?.first)
+        firstState.hourly = .available((1...24).map { index in
+            var item = template
+            item.date = baseTime.addingTimeInterval(Double(index) * 3600)
+            item.temperature = 60 + Double(index)
+            item.source.validTo = item.date.addingTimeInterval(3600)
+            return item
+        }, firstValidation)
+
+        let laterTime = baseTime.addingTimeInterval(30 * 60)
+        var secondState = fixtureState(validatedAt: laterTime)
+        let secondValidation = try XCTUnwrap(secondState.hourly.validation)
+        secondState.hourly = .available((1...24).map { index in
+            var item = template
+            item.date = laterTime.addingTimeInterval(Double(index) * 3600)
+            item.temperature = 70 + Double(index)
+            item.source.issuedAt = laterTime
+            item.source.validatedAt = laterTime
+            item.source.validTo = item.date.addingTimeInterval(3600)
+            return item
+        }, secondValidation)
+
+        let first = try XCTUnwrap(WidgetWeatherSnapshot(state: firstState, asOf: baseTime))
+        let second = try XCTUnwrap(WidgetWeatherSnapshot(state: secondState, asOf: laterTime))
+        let merged = first.merging(second, at: laterTime)
+
+        XCTAssertEqual(merged.hours.count, WidgetWeatherSnapshot.maximumStoredHours)
+        XCTAssertEqual(merged.hours.map(\.date), merged.hours.map(\.date).sorted())
+    }
+
+    func testPartialForecastRefreshPreservesValidCachedCurrentAndPersistsCleanly() throws {
+        let suite = "WidgetWeatherSnapshotTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SharedWeatherSettings(defaults: defaults)
+        settings.homePlace = fixtureLocation
+
+        let initial = try XCTUnwrap(WidgetWeatherSnapshot(state: fixtureState(validatedAt: now), asOf: now))
+        settings.widgetExtensionSnapshot = initial
+
+        let refreshTime = now.addingTimeInterval(10 * 60)
+        var forecastOnly = fixtureState(validatedAt: refreshTime)
+        forecastOnly.current = .unavailable("Station observation timed out")
+        if case let .available(items, validation) = forecastOnly.daily {
+            var day = items[0]
+            day.daytimeHigh = 84
+            day.overnightLow = 58
+            forecastOnly.daily = .available([day], validation)
+        }
+        let fresh = try XCTUnwrap(WidgetWeatherSnapshot(state: forecastOnly, asOf: refreshTime))
+        let storedPrevious = try XCTUnwrap(settings.widgetExtensionSnapshot)
+        settings.widgetExtensionSnapshot = storedPrevious.merging(fresh, at: refreshTime)
+
+        let combined = try XCTUnwrap(settings.displayableWidgetSnapshot(at: refreshTime))
+        XCTAssertEqual(combined.temperature, initial.temperature)
+        XCTAssertEqual(combined.condition, initial.condition)
+        XCTAssertEqual(combined.currentProvider, initial.currentProvider)
+        XCTAssertEqual(combined.currentStamp?.validatedAt, now)
+        XCTAssertEqual(combined.high, 84)
+        XCTAssertEqual(combined.low, 58)
+        XCTAssertEqual(combined.highStamp?.validatedAt, refreshTime)
+        XCTAssertEqual(combined.lowStamp?.validatedAt, refreshTime)
+        XCTAssertEqual(combined.hours.count, 3)
+        XCTAssertEqual(combined.hourlyStamp?.validatedAt, refreshTime)
+    }
+
     private func fixtureState(validatedAt: Date? = nil) -> WeatherScreenState {
         let date = validatedAt ?? now
         var weather = MockWeather.snapshot
@@ -326,7 +425,7 @@ final class WidgetWeatherSnapshotTests: XCTestCase {
 
 private extension WeatherProductState where Value == CurrentConditions {
     mutating func valueForTestTemperature(_ temperature: Double) {
-        guard case var .available(value, validation) = self else { return }
+        guard case .available(var value, let validation) = self else { return }
         value.temperature = temperature
         self = .available(value, validation)
     }

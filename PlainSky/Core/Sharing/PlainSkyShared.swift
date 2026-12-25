@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Identifiers and storage shared by the app, its background refresh task,
 /// and the home screen widget.
@@ -7,9 +8,7 @@ enum PlainSkyShared {
     static let backgroundRefreshTaskID = "com.columbuslabs.weatherapp.refresh"
     static let conditionsWidgetKind = "PlainSkyConditionsWidget"
 
-    static var defaults: UserDefaults {
-        UserDefaults(suiteName: appGroupID) ?? .standard
-    }
+    static let defaults: UserDefaults = UserDefaults(suiteName: appGroupID) ?? .standard
 }
 
 /// Which notification types the person wants. Everything except general
@@ -61,6 +60,10 @@ enum WeatherAlertCategory: String, Codable, Sendable {
 
 /// Compact, already-validated values for the home screen widget.
 struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
+    /// Bound persisted hours so App Group UserDefaults stays compact inside
+    /// WidgetKit's 30 MB memory limit instead of storing a full 156-hour grid.
+    static let maximumStoredHours = 24
+
     struct Hour: Codable, Hashable, Sendable {
         var date: Date
         var temperature: Double
@@ -132,6 +135,12 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         let hourlyValidation = state.hourly.validation
         let dailyValidation = state.daily.validation
         let hourly = Self.allowsForecast(from: hourlyValidation) ? (state.hourly.value ?? []) : []
+        let upcomingHourly = hourly.filter { $0.date > asOf }
+        let cappedHourly = Array(
+            (upcomingHourly.isEmpty ? hourly : upcomingHourly)
+                .sorted { $0.date < $1.date }
+                .prefix(Self.maximumStoredHours)
+        )
         var calendar = Calendar(identifier: .gregorian)
         let timeZone = state.timeZoneIdentifier.flatMap(TimeZone.init(identifier:))
             ?? (dailyValidation?.provider == .mock ? .current : nil)
@@ -139,7 +148,7 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         let today = timeZone != nil && Self.allowsForecast(from: dailyValidation)
             ? state.daily.value?.first { calendar.isDate($0.date, inSameDayAs: asOf) }
             : nil
-        guard current != nil || !hourly.isEmpty || today != nil else { return nil }
+        guard current != nil || !cappedHourly.isEmpty || today != nil else { return nil }
         location = state.location
         temperature = current?.temperature
         currentProvider = current == nil ? nil : provider?.rawValue
@@ -151,7 +160,7 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         condition = current?.condition
         high = today?.daytimeHigh
         low = today?.overnightLow
-        hours = hourly.map { item in
+        hours = cappedHourly.map { item in
             var hour = Hour(date: item.date, temperature: item.temperature)
             if let validation = hourlyValidation {
                 let issuedAt = validation.sourceIssuedAt ?? validation.validatedAt
@@ -173,9 +182,9 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
         } else {
             currentStamp = nil
         }
-        if let validation = state.hourly.validation, !hourly.isEmpty {
+        if let validation = state.hourly.validation, !cappedHourly.isEmpty {
             let issuedAt = validation.sourceIssuedAt ?? validation.validatedAt
-            let coverageEnd = hourly.map { $0.source.validTo ?? $0.date.addingTimeInterval(3600) }.max() ?? asOf
+            let coverageEnd = cappedHourly.map { $0.source.validTo ?? $0.date.addingTimeInterval(3600) }.max() ?? asOf
             hourlyStamp = ProductStamp(
                 validation: validation,
                 sourceAt: issuedAt,
@@ -322,7 +331,11 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
                !incomingStamp.isNewer(than: oldStamp) { continue }
             hoursByDate[hour.date] = hour
         }
-        result.hours = hoursByDate.values.sorted { $0.date < $1.date }
+        result.hours = Array(
+            hoursByDate.values
+                .sorted { $0.date < $1.date }
+                .prefix(Self.maximumStoredHours)
+        )
         result.hourlyStamp = result.hours.compactMap(\.stamp).min { $0.validatedAt < $1.validatedAt }
         if let incomingStamp = incoming.highStamp,
            result.highStamp.map({ incomingStamp.isNewer(than: $0) }) ?? true {
@@ -359,6 +372,21 @@ struct WidgetWeatherSnapshot: Codable, Hashable, Sendable {
     /// The next `count` whole hours after `date`.
     func upcomingHours(after date: Date, count: Int = 3) -> [Hour] {
         Array(hours.filter { $0.date > date }.prefix(count))
+    }
+
+    static func combining(
+        _ snapshots: [WidgetWeatherSnapshot?],
+        for location: WeatherLocation,
+        at date: Date
+    ) -> WidgetWeatherSnapshot? {
+        let key = WeatherRequestLocationKey(location)
+        let displayable = snapshots
+            .compactMap { $0 }
+            .filter { WeatherRequestLocationKey($0.location) == key }
+            .compactMap { $0.displayable(at: date) }
+        return displayable.dropFirst().reduce(displayable.first) { combined, next in
+            combined?.merging(next, at: date) ?? next
+        }
     }
 }
 
@@ -454,14 +482,11 @@ struct SharedWeatherSettings: @unchecked Sendable {
 
     func displayableWidgetSnapshot(at date: Date) -> WidgetWeatherSnapshot? {
         guard let place = homePlace else { return nil }
-        let key = WeatherRequestLocationKey(place)
-        let snapshots = [widgetSnapshot, widgetExtensionSnapshot]
-            .compactMap { $0 }
-            .filter { WeatherRequestLocationKey($0.location) == key }
-            .compactMap { $0.displayable(at: date) }
-        return snapshots.dropFirst().reduce(snapshots.first) { combined, next in
-            combined?.merging(next, at: date) ?? next
-        }
+        return WidgetWeatherSnapshot.combining(
+            [widgetSnapshot, widgetExtensionSnapshot],
+            for: place,
+            at: date
+        )
     }
 
     var notificationPreferences: WeatherNotificationPreferences {
@@ -499,14 +524,38 @@ struct SharedWeatherSettings: @unchecked Sendable {
 
     private func decode<T: Decodable>(_ type: T.Type, key: String) -> T? {
         guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        return SharedJSONCoders.shared.decode(type, from: data)
     }
 
     private func encode<T: Encodable>(_ value: T?, key: String) {
-        guard let value, let data = try? JSONEncoder().encode(value) else {
+        guard let value, let data = SharedJSONCoders.shared.encode(value) else {
             defaults.removeObject(forKey: key)
             return
         }
         defaults.set(data, forKey: key)
+    }
+}
+
+/// Reuses a single JSONEncoder/JSONDecoder behind lightweight unfair locks so
+/// repeated App Group UserDefaults reads/writes avoid per-call coder allocations
+/// while remaining thread-safe across main-actor and background callers.
+private final class SharedJSONCoders: @unchecked Sendable {
+    static let shared = SharedJSONCoders()
+
+    private let encodeLock = OSAllocatedUnfairLock()
+    private let decodeLock = OSAllocatedUnfairLock()
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    func encode<T: Encodable>(_ value: T) -> Data? {
+        encodeLock.withLockUnchecked {
+            try? encoder.encode(value)
+        }
+    }
+
+    func decode<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
+        decodeLock.withLockUnchecked {
+            try? decoder.decode(type, from: data)
+        }
     }
 }
